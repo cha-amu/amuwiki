@@ -4,17 +4,20 @@ import {
   embedUrl,
   graphUrl,
   parseDocumentHash,
+  rebaseBlogUrl,
   remapWikiDocumentUrl,
 } from '../src/domain/navigation';
 
 describe('published absolute document links follow the active deployment', () => {
-  it('maps an exported canonical URL to the blog wiki page', () => {
-    expect(
-      remapWikiDocumentUrl(
-        'https://cha-amu.github.io/amuwiki/#collision',
-        'http://127.0.0.1:5178/wiki/',
-      ),
-    ).toBe('http://127.0.0.1:5178/wiki/#collision');
+  it.each([
+    'https://cha-amu.github.io/amuwiki/#collision',
+    'https://cha-amu.github.io/wiki/#collision',
+    'https://blog.chaamu.net/amuwiki/#collision',
+    'https://blog.chaamu.net/wiki/#collision',
+  ])('maps an exported canonical URL to the blog wiki page: %s', (href) => {
+    expect(remapWikiDocumentUrl(href, 'http://127.0.0.1:5178/wiki/')).toBe(
+      'http://127.0.0.1:5178/wiki/#collision',
+    );
   });
   it('retains reserved-character IDs and headings at custom deployment paths', () => {
     const href = documentUrl('한글/문서?#%', undefined, '작은-기록');
@@ -34,12 +37,29 @@ describe('published absolute document links follow the active deployment', () =>
     for (const href of [
       'https://other.example/amuwiki/#one',
       'https://cha-amu.github.io/posts/#one',
+      'https://blog.chaamu.net/posts/#one',
       'https://cha-amu.github.io/amuwiki/#%GG',
     ]) {
       expect(
         remapWikiDocumentUrl(href, 'http://127.0.0.1:5178/wiki/'),
       ).toBeUndefined();
     }
+  });
+});
+describe('post and asset links open on the blog serving the map', () => {
+  it.each([
+    ['https://cha-amu.github.io/posts/#a%20b', 'https://blog.chaamu.net/', 'https://blog.chaamu.net/posts/#a%20b'],
+    ['https://blog.chaamu.net/archive/#img', 'https://cha-amu.github.io/', 'https://cha-amu.github.io/archive/#img'],
+    ['https://cha-amu.github.io/posts/?x=1#p', 'http://127.0.0.1:5178/', 'http://127.0.0.1:5178/posts/?x=1#p'],
+  ])('%s on %s', (href, blog, expected) => {
+    expect(rebaseBlogUrl(href, blog)).toBe(expected);
+  });
+  it('leaves other hosts alone', () => {
+    for (const href of [
+      'https://other.example/posts/#p',
+      'https://cha-amu.github.io.example.com/posts/#p',
+    ])
+      expect(rebaseBlogUrl(href, 'https://blog.chaamu.net/')).toBe(href);
   });
 });
 describe('URL encoding and independent heading routes', () => {

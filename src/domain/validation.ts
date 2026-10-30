@@ -55,7 +55,7 @@ function date(value: unknown) {
 }
 function url(value: unknown) {
   string(value, 8192);
-  assert(safeUrl(value, 'https://cha-amu.github.io/') !== undefined);
+  assert(safeUrl(value, 'https://blog.chaamu.net/') !== undefined);
 }
 
 // Fail closed on extra fields, broken references, unsafe URLs and oversized input.

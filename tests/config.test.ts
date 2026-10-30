@@ -5,10 +5,26 @@ const current = 'http://127.0.0.1:4186/amuwiki/?embed=graph#ignored';
 describe('publication and blog configuration', () => {
   it('defaults to the blog wiki while loading JSON from the publication host', () => {
     expect(resolveConfig({}, current)).toEqual({
-      wikiUrl: 'https://cha-amu.github.io/wiki/',
-      blogUrl: 'https://cha-amu.github.io/',
+      wikiUrl: 'https://blog.chaamu.net/wiki/',
+      blogUrl: 'https://blog.chaamu.net/',
       indexUrl: 'http://127.0.0.1:4186/amuwiki/wiki.json',
     });
+  });
+  it.each(['https://blog.chaamu.net', 'https://cha-amu.github.io'])(
+    'uses the blog serving the publication: %s',
+    (origin) => {
+      expect(resolveConfig({}, `${origin}/amuwiki/?embed=graph`)).toEqual({
+        wikiUrl: `${origin}/wiki/`,
+        blogUrl: `${origin}/`,
+        indexUrl: `${origin}/amuwiki/wiki.json`,
+      });
+    },
+  );
+  it('does not treat a lookalike host as the blog', () => {
+    expect(
+      resolveConfig({}, 'https://cha-amu.github.io.example.com/amuwiki/')
+        .blogUrl,
+    ).toBe('https://blog.chaamu.net/');
   });
   it('supports local blog integration without moving the index endpoint', () => {
     expect(
@@ -64,6 +80,7 @@ describe('publication and blog configuration', () => {
     'http://127.0.0.1:4186/amuwiki/',
     'http://127.0.0.1:4186/amuwiki',
     'https://cha-amu.github.io/amuwiki/',
+    'https://blog.chaamu.net/amuwiki/',
   ])('avoids loops from a stale standalone wiki setting: %s', (wikiUrl) => {
     expect(
       resolveConfig(

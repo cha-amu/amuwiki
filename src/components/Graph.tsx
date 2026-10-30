@@ -3,7 +3,7 @@ import type { KeyboardEvent, PointerEvent } from 'react';
 import { config } from '../config';
 import { layoutGraph, selectGraph, zoomCamera } from '../domain/graph';
 import type { Camera, GraphNode, Position, WikiGraph } from '../domain/graph';
-import { documentUrl } from '../domain/navigation';
+import { documentUrl, rebaseBlogUrl } from '../domain/navigation';
 import { graphMessages } from '../domain/i18n';
 import { planCompactLabels, splitTitle } from '../domain/labels';
 import type { Language } from '../domain/i18n';
@@ -28,10 +28,12 @@ type Drag = {
 const initialCamera: Camera = { x: 0, y: 0, zoom: 1 };
 const isResource = (node: GraphNode) =>
   node.kind === 'post' || node.kind === 'asset';
+const resourceHref = (node: GraphNode) => {
+  const href = safeUrl(node.url || '', config.blogUrl);
+  return href ? rebaseBlogUrl(href, config.blogUrl) : undefined;
+};
 const nodeHref = (node: GraphNode) =>
-  isResource(node)
-    ? safeUrl(node.url || '', config.blogUrl)
-    : documentUrl(node.id, config.wikiUrl);
+  isResource(node) ? resourceHref(node) : documentUrl(node.id, config.wikiUrl);
 
 export function Graph({
   graph,

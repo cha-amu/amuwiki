@@ -1,11 +1,40 @@
 import type { Language } from './i18n';
 
-export const DEFAULT_BLOG_URL = 'https://cha-amu.github.io/';
+export const DEFAULT_BLOG_URL = 'https://blog.chaamu.net/';
+// The blog and this publication share one GitHub Pages host. The custom domain comes
+// first; cha-amu.github.io serves the same pages if the domain is ever removed, and
+// links published before the move still name it.
+export const BLOG_ORIGINS: readonly string[] = [
+  'https://blog.chaamu.net',
+  'https://cha-amu.github.io',
+];
 export const DEFAULT_WIKI_URL = new URL('/wiki/', DEFAULT_BLOG_URL).href;
 export const DEFAULT_PUBLICATION_URL = new URL(
   '/amuwiki/',
   DEFAULT_BLOG_URL,
 ).href;
+export const KNOWN_PUBLICATION_URLS = BLOG_ORIGINS.map(
+  (origin) => new URL('/amuwiki/', origin).href,
+);
+const KNOWN_WIKI_URLS = BLOG_ORIGINS.map(
+  (origin) => new URL('/wiki/', origin).href,
+);
+
+export function isBlogOrigin(origin: string): boolean {
+  return BLOG_ORIGINS.includes(origin);
+}
+
+/** A post or asset link from the public index opens on the blog serving this page. */
+export function rebaseBlogUrl(href: string, blogUrl: string): string {
+  try {
+    const url = new URL(href);
+    if (!isBlogOrigin(url.origin)) return href;
+    return new URL(url.pathname + url.search + url.hash, new URL(blogUrl).origin)
+      .href;
+  } catch {
+    return href;
+  }
+}
 
 function safeRouteText(value: string, max = 2048): boolean {
   try {
@@ -63,10 +92,10 @@ export function remapWikiDocumentUrl(
     const source = new URL(href, currentBase);
     const normalizedPath = (url: URL) => url.pathname.replace(/\/+$/, '');
     const knownBases = [
-      new URL(DEFAULT_PUBLICATION_URL),
-      new URL(DEFAULT_WIKI_URL),
-      new URL(currentBase),
-    ];
+      ...KNOWN_PUBLICATION_URLS,
+      ...KNOWN_WIKI_URLS,
+      currentBase,
+    ].map((base) => new URL(base));
     if (
       !knownBases.some(
         (base) =>

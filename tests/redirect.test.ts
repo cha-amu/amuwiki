@@ -138,7 +138,7 @@ describe('publication visitor redirects', () => {
       tag: 'safe',
       q: '&embed=graph#bad',
     });
-    expect(result.origin).toBe('https://cha-amu.github.io');
+    expect(result.origin).toBe('https://blog.chaamu.net');
     expect(result.hash).toBe('');
   });
   it('clears stale parameters and hashes from the configured destination', () => {
