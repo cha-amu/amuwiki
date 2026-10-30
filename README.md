@@ -1,9 +1,9 @@
 # 아무위키 공개 데이터와 연결 지도
 
-아무위키는 [채아무 블로그의 `/wiki/`](https://cha-amu.github.io/wiki/)에서 읽습니다. 이 저장소는 블로그가 쓰는 두 가지를 GitHub Pages로 제공합니다.
+아무위키는 [채아무 블로그의 `/wiki/`](https://blog.chaamu.net/wiki/)에서 읽습니다. 이 저장소는 블로그가 쓰는 두 가지를 GitHub Pages로 제공합니다.
 
-- 공개 데이터: `https://cha-amu.github.io/amuwiki/wiki.json`
-- 블로그가 iframe으로 넣는 연결 지도: `https://cha-amu.github.io/amuwiki/?embed=graph`
+- 공개 데이터: `https://blog.chaamu.net/amuwiki/wiki.json`
+- 블로그가 iframe으로 넣는 연결 지도: `https://blog.chaamu.net/amuwiki/?embed=graph`
 
 `/amuwiki/`, 문서 해시 주소, `?view=graph` 같은 일반 방문 주소는 React를 띄우거나 데이터를 받기 전에 블로그 `/wiki/`로 이동합니다.
 
@@ -64,7 +64,7 @@ npm run dev
 
 | 변수 | 용도와 기본값 |
 | --- | --- |
-| `VITE_BLOG_URL` | 블로그와 상대 자료 URL의 기준. 기본 `https://cha-amu.github.io/` |
+| `VITE_BLOG_URL` | 블로그와 상대 자료 URL의 기준. 기본은 이 페이지를 연 블로그 주소(`https://blog.chaamu.net/` 또는 예전 주소 `https://cha-amu.github.io/`)이고, 그 밖의 곳에서는 `https://blog.chaamu.net/` |
 | `VITE_WIKI_URL` | 블로그 위키 화면. 기본은 `VITE_BLOG_URL` origin의 `/wiki/` |
 | `VITE_WIKI_INDEX_URL` | 공개 데이터 주소. 기본은 배포 origin과 Vite base 아래 `wiki.json` |
 | `VITE_BASE_PATH` | Vite base. 기본 `/amuwiki/` |
