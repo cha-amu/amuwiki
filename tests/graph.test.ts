@@ -5,6 +5,7 @@ import {
   filterGraphResources,
   layoutGraph,
   selectGraph,
+  selectNeighborhood,
   UNCONNECTED_GAP,
   zoomCamera,
 } from '../src/domain/graph';
@@ -87,6 +88,51 @@ describe('only explicit public relationships become edges', () => {
   });
   it('keeps every public node in the all view, including isolated nodes', () => {
     expect(selectGraph(graph, 'all')).toBe(graph);
+  });
+});
+
+describe('the surroundings of an item, for the large map', () => {
+  const keys = (value: ReturnType<typeof selectNeighborhood>) =>
+    new Set(value.nodes.map((node) => node.key));
+  it('reaches two links from the item, in either direction, and no further', () => {
+    // 질문 → 읽기 → 프로젝트 → 결정: three links from 질문 to 결정.
+    expect(keys(selectNeighborhood(graph, 'doc:질문'))).toEqual(
+      new Set(['doc:질문', focus, 'doc:프로젝트:a&b', 'post:글/한글?#%']),
+    );
+    expect(keys(selectNeighborhood(graph, focus))).toEqual(
+      new Set([
+        focus,
+        'doc:프로젝트:a&b',
+        'doc:질문',
+        'post:글/한글?#%',
+        'doc:결정',
+        'asset:자료:a/b?x&y',
+      ]),
+    );
+    expect(keys(selectNeighborhood(graph, focus, 1))).toEqual(
+      keys(selectGraph(graph, 'local', focus)),
+    );
+  });
+  it('keeps the links among the items it shows, and only those', () => {
+    const near = selectNeighborhood(graph, 'doc:질문');
+    const shown = keys(near);
+    expect(near.edges).toEqual(
+      graph.edges.filter(
+        (edge) => shown.has(edge.source) && shown.has(edge.target),
+      ),
+    );
+    expect(near.edges.length).toBeGreaterThan(0);
+  });
+  it('is the item alone when nothing links to it', () => {
+    const alone = selectNeighborhood(graph, 'doc:fixture-only-amu-test');
+    expect(alone.nodes.map((node) => node.key)).toEqual([
+      'doc:fixture-only-amu-test',
+    ]);
+    expect(alone.edges).toEqual([]);
+  });
+  it('is empty for an unknown or missing item', () => {
+    expect(selectNeighborhood(graph, 'doc:unknown').nodes).toEqual([]);
+    expect(selectNeighborhood(graph, undefined).nodes).toEqual([]);
   });
 });
 
@@ -179,6 +225,10 @@ describe('bounded, deterministic graph layout and camera', () => {
     );
     expect(zoomCamera(camera, 1000, point).zoom).toBe(6);
     expect(zoomCamera(camera, 0.0001, point).zoom).toBe(0.2);
+    // A map drawn small may be zoomed further, up to the limit it is given.
+    expect(
+      zoomCamera(camera, 1000, point, { min: 0.2, max: 24 }).zoom,
+    ).toBe(24);
   });
 });
 

@@ -3,9 +3,15 @@ import fixture from './fixtures/public-wiki.json' with { type: 'json' };
 import { buildGraph, layoutGraph, selectGraph } from '../src/domain/graph';
 import {
   LABEL_LINE_HEIGHT,
+  MAP_MIN_LABEL_PX,
+  mapLabelLines,
+  mapNodeShape,
   planCompactLabels,
   splitTitle,
+  textWidthEm,
+  visibleMapLabels,
 } from '../src/domain/labels';
+import type { MapLabelItem } from '../src/domain/labels';
 import type { PublicWikiIndex } from '../src/domain/wiki';
 
 // The published wiki: long titles that share words, two of them on the bottom row.
@@ -78,3 +84,145 @@ describe('planCompactLabels', () => {
   }
 });
 
+
+describe('names on the large map', () => {
+  it('keeps a short name on one line and balances a long one on two', () => {
+    expect(mapLabelLines('채아무 블로그 디자인')).toEqual(['채아무 블로그 디자인']);
+    expect(mapLabelLines('아무위키 문서 작성 기준')).toEqual([
+      '아무위키 문서',
+      '작성 기준',
+    ]);
+    expect(mapLabelLines('스트레이트 어헤드와 포즈 투 포즈')).toEqual([
+      '스트레이트 어헤드와',
+      '포즈 투 포즈',
+    ]);
+  });
+  it('never breaks a name inside brackets', () => {
+    expect(mapLabelLines('터널링 (물리 엔진)')).toEqual(['터널링 (물리 엔진)']);
+    expect(mapLabelLines('앰비언트 오클루전 (화면 공간)')).toEqual([
+      '앰비언트 오클루전',
+      '(화면 공간)',
+    ]);
+  });
+  it('cuts a long name that has no space to break at', () => {
+    expect(mapLabelLines('가나다라마바사아자차카타파하가나다라마바사아')).toEqual([
+      '가나다라마바사아자차카타파하가나다라마…',
+    ]);
+    expect(mapLabelLines('가나다라마바사아자차카타파하')).toEqual([
+      '가나다라마바사아자차카타파하',
+    ]);
+  });
+  it('measures Hangul wider than Latin letters and a space narrowest', () => {
+    expect(textWidthEm('가')).toBeGreaterThan(textWidthEm('a'));
+    expect(textWidthEm('W')).toBeGreaterThan(textWidthEm('i'));
+    expect(textWidthEm(' ')).toBeLessThan(textWidthEm('i'));
+    expect(textWidthEm('드롭다운')).toBeCloseTo(4 * textWidthEm('가'));
+  });
+  it('draws a more connected item with a larger dot', () => {
+    const radius = (degree: number) => mapNodeShape('가', degree, false, 1).radius;
+    expect(radius(8)).toBeGreaterThan(radius(2));
+    expect(radius(2)).toBeGreaterThan(radius(0));
+    expect(mapNodeShape('가', 2, true, 1).radius).toBeGreaterThan(radius(2));
+  });
+  it('keeps names readable and dots visible in a far view', () => {
+    const near = mapNodeShape('드롭다운', 3, false, 1);
+    const far = mapNodeShape('드롭다운', 3, false, 0.1);
+    // On screen: the name never below the smallest size, the dot shrinking
+    // less than the drawing does.
+    expect(far.font * 0.1).toBeCloseTo(MAP_MIN_LABEL_PX);
+    expect(near.font).toBe(19);
+    expect(far.radius * 0.1).toBeGreaterThan(near.radius * 0.1);
+    expect(far.radius * 0.1).toBeLessThan(near.radius);
+    // The name stays below the dot, clear of it.
+    expect(far.top).toBeGreaterThan(far.radius);
+    expect(near.top).toBeGreaterThan(near.radius);
+  });
+
+  const at = (key: string, x: number, y: number, extra: Partial<MapLabelItem> = {}) => ({
+    key,
+    x,
+    y,
+    shape: mapNodeShape('드롭다운', 1, false, 1),
+    ...extra,
+  });
+  it('shows the more important of two names that would overlap', () => {
+    const items = [at('a', 0, 0), at('b', 40, 4), at('c', 400, 0)];
+    // The less important one moves above its dot, where it is clear.
+    expect([...visibleMapLabels(items, 1)]).toEqual([
+      ['a', 'below'],
+      ['b', 'above'],
+      ['c', 'below'],
+    ]);
+    expect(visibleMapLabels([items[1], items[0], items[2]], 1).get('b')).toBe(
+      'below',
+    );
+    // With no room on either side it is not shown.
+    const crowd = [at('a', 0, 0), at('d', 40, -40), at('b', 40, 4)];
+    expect(visibleMapLabels(crowd, 1).has('b')).toBe(false);
+  });
+  it('hides a name that would cover another item\'s dot', () => {
+    // b sits where a's name would be drawn.
+    const items = [at('a', 0, 0), at('b', 20, 30)];
+    expect(visibleMapLabels(items, 1).get('a')).toBe('above');
+    // ... and c where it would be drawn above.
+    expect(
+      visibleMapLabels([...items, at('c', -20, -30)], 1).has('a'),
+    ).toBe(false);
+  });
+  it('always shows a forced name: the current item and the one pointed at', () => {
+    const crowd = [at('b', 20, 30), at('c', -20, -30)];
+    expect(visibleMapLabels([at('a', 0, 0), ...crowd], 1).has('a')).toBe(false);
+    expect(
+      visibleMapLabels([at('a', 0, 0, { forced: true }), ...crowd], 1).get('a'),
+    ).toBe('below');
+    // It takes the side where it covers less.
+    expect(
+      visibleMapLabels(
+        [at('a', 0, 0, { forced: true }), ...crowd, at('d', 0, 32)],
+        1,
+      ).get('a'),
+    ).toBe('above');
+  });
+  it('puts a name on the side the layout gave it room on', () => {
+    expect(visibleMapLabels([at('a', 0, 0, { above: true })], 1).get('a')).toBe(
+      'above',
+    );
+    // ... unless only the other side is free.
+    expect(
+      visibleMapLabels(
+        [at('a', 0, 0, { above: true }), at('c', -20, -30)],
+        1,
+      ).get('a'),
+    ).toBe('below');
+  });
+  it('shows more names as the drawing is zoomed in', () => {
+    // A grid of items 80 apart: far away their names cannot all be shown.
+    const grid = (scale: number) =>
+      Array.from({ length: 25 }, (_, i) => ({
+        key: 'n' + i,
+        x: (i % 5) * 80,
+        y: Math.floor(i / 5) * 80,
+        shape: mapNodeShape('드롭다운', 1, false, scale),
+      }));
+    const count = (scale: number) => visibleMapLabels(grid(scale), scale).size;
+    expect(count(0.15)).toBeLessThan(count(0.3));
+    expect(count(0.3)).toBeLessThan(count(0.8));
+    expect(count(0.8)).toBe(25);
+  });
+  it('draws only named items when asked, each clear of the others', () => {
+    const scale = 0.05;
+    const items = Array.from({ length: 100 }, (_, i) => ({
+      key: 'n' + i,
+      x: (i % 10) * 120,
+      y: Math.floor(i / 10) * 120,
+      shape: mapNodeShape('드롭다운', 1, false, scale),
+    }));
+    // Every dot in the way: hardly any name has room among a hundred dots 6px apart.
+    const among = visibleMapLabels(items, scale);
+    // Only named items drawn: names take the room the other dots leave.
+    const alone = visibleMapLabels(items, scale, true);
+    expect(alone.size).toBeGreaterThan(among.size);
+    expect(alone.size).toBeLessThan(100);
+    expect(alone.has('n0')).toBe(true);
+  });
+});

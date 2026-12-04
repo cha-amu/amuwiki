@@ -38,13 +38,13 @@ a {
   text-decoration: none;
 }
 button,
-select {
+input {
   font: inherit;
   color: inherit;
 }
 button,
 a,
-select {
+input {
   -webkit-tap-highlight-color: transparent;
 }
 button {
@@ -58,7 +58,6 @@ button:disabled {
 }
 button:focus-visible,
 a:focus-visible,
-select:focus-visible,
 [tabindex]:focus-visible {
   outline: 3px solid var(--mint);
   outline-offset: 2px;
@@ -133,6 +132,11 @@ svg {
   background-image: radial-gradient(#d9d9d2 0.75px, transparent 0.75px);
   background-size: 18px 18px;
   isolation: isolate;
+}
+.graph-frame {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
 }
 .graph-canvas {
   display: block;
@@ -268,37 +272,217 @@ svg {
 .graph-empty svg {
   opacity: 0.6;
 }
-.graph-picker {
-  position: absolute;
-  top: 15px;
-  left: 15px;
-  max-width: calc(100% - 30px);
+/* The large map (the blog's dialog). Sizes that follow the zoom are variables
+   on the camera group: zooming restyles the drawing without redrawing it.
+   Lengths inside the drawing are drawing units, so 1px there is one unit. */
+.graph--map .graph-edges line {
+  /* Widths in screen pixels: zooming never has to restyle a line. */
+  vector-effect: non-scaling-stroke;
+  stroke-width: calc(var(--edge) * 1px);
 }
-.graph-picker select {
-  appearance: none;
-  font: inherit;
-  background: #fff;
-  border: 1.5px solid var(--ink);
-  padding: 8px 27px 8px 12px;
-  font-size: 12px;
-  border-radius: 999px;
-  max-width: 210px;
+.graph--map .graph-edges--lit line {
+  stroke: var(--ink);
+  stroke-width: calc(var(--edge-lit) * 1px);
 }
-.graph-picker::after {
-  content: '';
+/* Far away an arrowhead is a speck on a dot drawn larger than its place. */
+.graph--map .is-far .graph-edges line {
+  marker-end: none;
+}
+.graph--map .graph-node-hit {
+  transform: scale(min(var(--hit), var(--reach)));
+}
+.graph--map .graph-node-shape,
+.graph--map .graph-node:hover .graph-node-shape {
+  transform: scale(var(--dot));
+  stroke-width: var(--ring);
+}
+.graph--map .graph-node.is-focus .graph-node-shape,
+.graph--map .graph-node.is-lit .graph-node-shape {
+  stroke-width: var(--ring-focus);
+}
+/* Keyboard focus: a mint ring around the dot, as wide on screen at any zoom. */
+.graph--map .graph-node:focus-visible {
+  outline: none;
+}
+.graph--map .graph-node:focus-visible .graph-node-hit {
+  fill: var(--mint);
+  transform: scale(calc(var(--r) * var(--dot) + var(--focus-ring)));
+}
+.graph--map .graph-node:focus-visible .graph-node-shape {
+  filter: none;
+}
+.graph--map .graph-name {
+  cursor: pointer;
+  outline: none;
+}
+.graph--map .graph-label {
+  font-size: calc(var(--font) * 1px);
+  stroke-width: var(--halo);
+  transform: translateY(
+    max(35px, calc((var(--r) * var(--dot) + var(--gap)) * 1px + 0.85em))
+  );
+}
+.graph--map .graph-label.is-focus {
+  font-size: calc(var(--font-focus) * 1px);
+}
+/* A name with no room below its dot sits above it, as far from the dot. */
+.graph--map .graph-label.is-above {
+  transform: translateY(
+    calc(
+      0px - max(35px, (var(--r) * var(--dot) + var(--gap)) * 1px + 0.85em) +
+        0.55em - var(--more-lines) * 1.25em
+    )
+  );
+}
+/* Pointing at an item (hover, keyboard focus, a touch) keeps it and what it
+   connects to in ink and lets the rest recede, as Quartz and Obsidian do. */
+.graph--map .graph-edges,
+.graph--map .graph-node-shape,
+.graph--map .graph-name {
+  transition: opacity 0.12s;
+}
+.graph--map.is-pointing .graph-edges:not(.graph-edges--lit),
+.graph--map.is-pointing .graph-node:not(.is-lit) .graph-node-shape,
+.graph--map.is-pointing .graph-name:not(.is-lit) {
+  opacity: 0.35;
+}
+.graph-bar {
   position: absolute;
+  top: 12px;
+  left: 12px;
   right: 12px;
-  top: calc(50% - 4px);
-  width: 6px;
-  height: 6px;
-  border-right: 1.5px solid var(--ink);
-  border-bottom: 1.5px solid var(--ink);
-  transform: rotate(45deg);
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
   pointer-events: none;
 }
+.graph-bar > * {
+  pointer-events: auto;
+}
+/* The blog's split choice (its language setting): one pill, the chosen half mint. */
+.graph-range {
+  display: flex;
+  flex-shrink: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: #fff;
+  overflow: hidden;
+}
+.graph-range label {
+  position: relative;
+  display: grid;
+  cursor: pointer;
+}
+.graph-range label + label {
+  border-left: 1.5px solid var(--ink);
+}
+.graph-range input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.graph-range span {
+  display: grid;
+  place-items: center;
+  min-height: 31px;
+  padding: 0 13px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.graph-range label:hover span {
+  background: #e8f4eb;
+}
+.graph-range input:checked + span {
+  background: var(--mint);
+}
+.graph-range input:focus-visible + span {
+  outline: 2px solid var(--ink);
+  outline-offset: -5px;
+  border-radius: 999px;
+}
+.graph-find {
+  position: relative;
+  flex: 0 1 210px;
+  min-width: 0;
+}
+.graph-find input {
+  display: block;
+  width: 100%;
+  height: 34px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  background: #fff;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+}
+.graph-find input::placeholder {
+  color: #6d6d6d;
+  opacity: 1;
+}
+.graph-find input:focus-visible {
+  outline: 3px solid var(--mint);
+  outline-offset: 2px;
+}
+.graph-find__panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: max(100%, 240px);
+  max-width: calc(100vw - 24px);
+  background: #fff;
+  border: 1.5px solid var(--ink);
+  border-radius: 16px;
+  overflow: hidden;
+}
+.graph-find__panel ul {
+  max-height: min(320px, 50vh);
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+.graph-find__panel li {
+  padding: 7px 10px;
+  font-size: 12px;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.graph-find__panel li:hover {
+  background: #e8f4eb;
+}
+.graph-find__panel li[aria-selected='true'] {
+  background: var(--mint);
+}
+.graph-find__panel p {
+  margin: 0;
+  padding: 11px 14px;
+  font-size: 12px;
+  color: #6d6d6d;
+}
 @media (max-width: 560px) {
-  .graph-picker select {
-    max-width: 175px;
+  /* Below 16px iOS zooms the page in when a field takes focus. */
+  .graph-find input,
+  .graph-find__panel li,
+  .graph-find__panel p {
+    font-size: 16px;
+  }
+  .graph-find input {
+    height: 38px;
+  }
+  .graph-range span {
+    min-height: 35px;
+    font-size: 13px;
+  }
+  .graph-find__panel li {
+    padding: 9px 12px;
   }
   .graph-controls button {
     min-width: 36px;
