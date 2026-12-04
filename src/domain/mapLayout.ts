@@ -943,8 +943,8 @@ export interface MapView {
   plated: ReadonlyMap<string, number>;
   /** Dots under those names, drawn receding behind them. */
   under: ReadonlySet<string>;
-  /** Forced names standing farther off their dot, in pixels on screen. */
-  nudged: ReadonlyMap<string, number>;
+  /** Dots of linked items beside those names, drawn above their plates. */
+  over: ReadonlySet<string>;
 }
 
 const linesOf = new WeakMap<ReadonlyMap<string, Position>, Float64Array>();
@@ -991,13 +991,13 @@ export function mapView(
   // A far view draws no lines but those of the item pointed at.
   const hasForced = !!focus || !!forced?.size;
   const lines = !crowded && hasForced ? mapLines(positions, plan) : undefined;
-  const { names, plated, under, nudged } = placeMapLabels(
+  const { names, plated, under, over } = placeMapLabels(
     items,
     scale,
     crowded,
     lines,
   );
-  return { named: names, drawn: crowded ? names : null, plated, under, nudged };
+  return { named: names, drawn: crowded ? names : null, plated, under, over };
 }
 
 /**

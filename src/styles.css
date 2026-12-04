@@ -287,7 +287,7 @@ svg {
   stroke: var(--ink);
 }
 /* Far away an arrowhead is a speck on a dot drawn larger than its place. */
-.graph--map .is-far .graph-edges line {
+.graph--map .is-far line {
   marker-end: none;
 }
 /* Hit areas are never painted, only pressed. */
@@ -336,7 +336,8 @@ svg {
 }
 /* The name of the current or pointed-at item, where no place around its dot
    is clear, sits on a plate of the map's paper: the dots and lines under it
-   recede behind the name. */
+   recede, and what is drawn in ink (its dot, its links, the dots of the items
+   it links to) is drawn above the plate. */
 .graph--map .graph-name-plate {
   fill: #fff;
   fill-opacity: 0.85;
@@ -344,6 +345,12 @@ svg {
 }
 .graph--map .graph-node-shape.is-under {
   opacity: 0.25;
+}
+/* Plates and what is drawn in ink above them are paint only: a press goes to
+   the links beneath (the dots) and above (the names). */
+.graph--map .graph-plates,
+.graph--map .graph-inked {
+  pointer-events: none;
 }
 /* Pointing at an item (hover, keyboard focus, a touch) keeps it and what it
    connects to in ink and lets the rest recede, as Quartz and Obsidian do. */
@@ -354,6 +361,7 @@ svg {
 }
 .graph--map.is-pointing .graph-edges:not(.graph-edges--lit),
 .graph--map.is-pointing .graph-dots,
+.graph--map.is-pointing .graph-node-shape.is-over:not(.is-lit):not(.is-focus),
 .graph--map.is-pointing .graph-name:not(.is-lit) {
   opacity: 0.35;
 }

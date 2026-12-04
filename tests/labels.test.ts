@@ -6,10 +6,10 @@ import {
   MAP_MIN_LABEL_PX,
   mapLabelLines,
   mapNameBox,
-  mapNameStep,
   mapNodeShape,
   planCompactLabels,
   placeMapLabels,
+  settleCompactLabels,
   splitTitle,
   textWidthEm,
   visibleMapLabels,
@@ -87,6 +87,72 @@ describe('planCompactLabels', () => {
   }
 });
 
+describe('settleCompactLabels', () => {
+  // Drawing units are a quarter of a pixel and the drawing starts at the frame's
+  // corner: an item at (x, y) in pixels is at (4x, 4y) in the layout.
+  const fit = 0.25;
+  const doc = (id: string, title: string) => ({
+    key: 'doc:' + id,
+    id,
+    title,
+    kind: 'concept' as const,
+  });
+  const frame = (places: Record<string, [number, number]>) => ({
+    positions: new Map(
+      Object.entries(places).map(([id, [x, y]]) => ['doc:' + id, { x: x / fit, y: y / fit }]),
+    ),
+    width: 196 / fit,
+    height: 200 / fit,
+  });
+  const nodes = [
+    doc('design', '채아무 블로그 디자인'),
+    doc('tunnel', '터널링'),
+    doc('proof', '증명과 입증'),
+  ];
+  const planned = () => ({
+    fit,
+    needsRoomBelow: false,
+    labels: new Map([
+      ['doc:design', { lines: ['채아무 블로그 …'], shift: 0 }],
+      ['doc:tunnel', { lines: ['터널링'], shift: 0 }],
+      ['doc:proof', { lines: ['증명과', '입증'], shift: 0 }],
+    ]),
+  });
+  // The name below a dot, as drawn: 10px glyphs on a baseline 18px below it.
+  const nameBox = (x: number, y: number, text: string, shift: number) => {
+    const half = (textWidthEm(text) * 10 * 0.92) / 2;
+    return { left: x + shift - half, right: x + shift + half, top: y + 9.5, bottom: y + 21 };
+  };
+  it('moves a name off the dot it touches, and leaves the other names', () => {
+    // The tunnel dot sits under the left end of the design name.
+    const layout = frame({ design: [100, 100], tunnel: [73, 120], proof: [170, 95] });
+    const settled = settleCompactLabels(nodes, layout, 196, 200, planned());
+    const label = settled.labels.get('doc:design')!;
+    expect(label.lines).toEqual(['채아무 블로그 …']);
+    expect(label.shift).toBeGreaterThan(0);
+    const box = nameBox(100, 100, label.lines[0], label.shift);
+    expect(box.left).toBeGreaterThan(73 + 2.5);
+    expect(settled.labels.get('doc:tunnel')).toEqual(planned().labels.get('doc:tunnel'));
+    expect(settled.labels.get('doc:proof')).toEqual(planned().labels.get('doc:proof'));
+  });
+  it('shortens a name that no shift can clear, as names in tight spots are', () => {
+    // The proof name leaves too little room beside the tunnel dot.
+    const layout = frame({ design: [100, 100], tunnel: [73, 120], proof: [140, 95] });
+    const label = settleCompactLabels(nodes, layout, 196, 200, planned()).labels.get(
+      'doc:design',
+    )!;
+    expect(label.lines).toHaveLength(1);
+    expect(label.lines[0].endsWith('…')).toBe(true);
+    expect(Array.from(label.lines[0]).length).toBeLessThan(
+      Array.from('채아무 블로그 …').length,
+    );
+    const box = nameBox(100, 100, label.lines[0], label.shift);
+    expect(box.left).toBeGreaterThan(73 + 2.5);
+    // Clear of the proof name, two lines wide as its first line.
+    expect(box.right).toBeLessThan(140 - (textWidthEm('증명과') * 10 * 0.92) / 2);
+  });
+});
+
 
 describe('names on the large map', () => {
   it('keeps a short name on one line and balances a long one on two', () => {
@@ -153,15 +219,13 @@ describe('names on the large map', () => {
     items: readonly MapLabelItem[],
     key: string,
     place: NamePlace,
-    away = 0,
   ) => {
     const item = items.find((other) => other.key === key)!;
     const box = mapNameBox(item.shape, place, 1);
-    const step = mapNameStep(place);
-    const left = item.x + box.left + step.x * away;
-    const right = item.x + box.right + step.x * away;
-    const top = item.y + box.top + step.y * away;
-    const bottom = item.y + box.bottom + step.y * away;
+    const left = item.x + box.left;
+    const right = item.x + box.right;
+    const top = item.y + box.top;
+    const bottom = item.y + box.bottom;
     return items
       .filter(
         (other) =>
@@ -270,15 +334,18 @@ describe('names on the large map', () => {
     expect(placed.under.has('r0')).toBe(false);
     expect(dotsUnder(items, 'a', placed.names.get('a')!)).not.toContain('r0');
   });
-  it('stands a forced name a little off its dot rather than cover a linked one', () => {
+  it('keeps a forced name beside its dot among linked dots, which stay above its plate', () => {
     const keys = Array.from({ length: 8 }, (_, i) => 'r' + i);
     const items = ring(14, { links: keys });
     const placed = placeMapLabels(items, 1);
     const place = placed.names.get('a')!;
-    const away = placed.nudged.get('a') ?? 0;
-    expect(away).toBeGreaterThan(0);
-    expect(away).toBeLessThanOrEqual(16);
-    expect(dotsUnder(items, 'a', place, away)).toEqual([]);
+    // Every place beside the dot holds linked dots: the name takes one of
+    // them, on a plate, and those dots are drawn above it, none receding.
+    const beside = dotsUnder(items, 'a', place);
+    expect(beside.length).toBeGreaterThan(0);
+    expect(placed.plated.has('a')).toBe(true);
+    for (const key of beside) expect(placed.over.has(key)).toBe(true);
+    expect(placed.under.size).toBe(0);
   });
   it('puts a name on the side the layout gave it room on', () => {
     expect(visibleMapLabels([at('a', 0, 0, { above: true })], 1).get('a')).toBe(

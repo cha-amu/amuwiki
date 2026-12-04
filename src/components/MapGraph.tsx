@@ -32,7 +32,6 @@ import {
   mapDotScale,
   mapLabelLines,
   mapNameAnchor,
-  mapNameStep,
   mapNodeRadius,
   mapNodeShape,
 } from '../domain/labels';
@@ -236,7 +235,8 @@ export function MapGraph({
     lastPlated.current = new Set(view.plated.keys());
     return lastPlated.current;
   }, [view]);
-  // The dots under those names recede behind them.
+  // The dots under those names recede behind them; the dots of the items they
+  // link to are drawn above their plates (over).
   const lastUnder = useRef<ReadonlySet<string>>(new Set());
   const under = useMemo(() => {
     const last = lastUnder.current;
@@ -247,6 +247,17 @@ export function MapGraph({
       return last;
     lastUnder.current = view.under;
     return view.under;
+  }, [view]);
+  const lastOver = useRef<ReadonlySet<string>>(new Set());
+  const over = useMemo(() => {
+    const last = lastOver.current;
+    if (
+      view.over.size === last.size &&
+      [...view.over].every((key) => last.has(key))
+    )
+      return last;
+    lastOver.current = view.over;
+    return view.over;
   }, [view]);
   // Names are only drawn in and around the frame: far fewer than the map has
   // once the reader has zoomed in. The window reaches an eighth to a quarter
@@ -645,7 +656,14 @@ export function MapGraph({
       live = false;
     };
   }, []);
-  const nudged = view.nudged;
+  const plateElements = useRef(new Map<string, SVGRectElement>());
+  const registerPlate = useCallback(
+    (key: string, element: SVGRectElement | null) => {
+      if (element) plateElements.current.set(key, element);
+      else plateElements.current.delete(key);
+    },
+    [],
+  );
   useLayoutEffect(() => {
     for (const node of namedNodes) {
       const element = nameElements.current.get(node.key);
@@ -659,25 +677,17 @@ export function MapGraph({
         scale,
       );
       const at = mapNameAnchor(shape, place, scale);
-      // A forced name may stand a few pixels farther off (see placeMapLabels).
-      const extra = nudged.get(node.key) ?? 0;
-      const step = mapNameStep(place);
-      element.setAttribute(
-        'transform',
-        'translate(' +
-          Math.round(((point.x + at.x) * scale + step.x * extra) * 100) / 100 +
-          ' ' +
-          Math.round(((point.y + at.y) * scale + step.y * extra) * 100) / 100 +
-          ')',
-      );
+      const x = Math.round((point.x + at.x) * scale * 100) / 100;
+      const y = Math.round((point.y + at.y) * scale * 100) / 100;
+      element.setAttribute('transform', 'translate(' + x + ' ' + y + ')');
       if (node.key === current)
         element.style.fontSize = shape.font * scale + 'px';
-      const plate = element.firstElementChild;
-      if (plate?.tagName === 'rect') {
-        const text = plate.nextElementSibling as SVGTextElement;
-        const box = text.getBBox();
-        plate.setAttribute('x', String(box.x - PLATE_PAD));
-        plate.setAttribute('y', String(box.y - PLATE_PAD));
+      // A plate lies under the letters of its name, as drawn.
+      const plate = plateElements.current.get(node.key);
+      if (plate) {
+        const box = element.querySelector('text')!.getBBox();
+        plate.setAttribute('x', String(x + box.x - PLATE_PAD));
+        plate.setAttribute('y', String(y + box.y - PLATE_PAD));
         plate.setAttribute('width', String(box.width + 2 * PLATE_PAD));
         plate.setAttribute('height', String(box.height + 2 * PLATE_PAD));
       }
@@ -686,7 +696,6 @@ export function MapGraph({
     namedNodes,
     visible,
     plated,
-    nudged,
     positions,
     degrees,
     current,
@@ -718,9 +727,10 @@ export function MapGraph({
     [shown, degrees, current],
   );
   // Dots of one size are one path: a zoom step then changes the width of a few
-  // paths instead of restyling every dot. The current item and the ones lit
-  // while pointing are drawn one by one above them, as are posts and assets,
-  // whose boxes a path cannot draw.
+  // paths instead of restyling every dot. Posts and assets, whose boxes a path
+  // cannot draw, and the dots receding under a plate are drawn one by one.
+  // The current item, the ones lit while pointing and the linked dots beside a
+  // plate are drawn once more above the plates (single).
   const dots = useMemo(() => {
     const bySize = new Map<number, string[]>();
     const boxes: GraphNode[] = [];
@@ -729,7 +739,7 @@ export function MapGraph({
     const place = (value: number) => Math.round(value * 100) / 100;
     for (const node of drawnNodes) {
       const lit = node.key === active || !!beside?.has(node.key);
-      if (node.key === current || lit) single.push(node);
+      if (node.key === current || lit || over.has(node.key)) single.push(node);
       if (node.key === current) continue;
       if (under.has(node.key) && !lit) {
         faded.push(node);
@@ -755,7 +765,13 @@ export function MapGraph({
       single,
       faded,
     };
-  }, [drawnNodes, positions, radii, current, active, beside, under]);
+  }, [drawnNodes, positions, radii, current, active, beside, under, over]);
+  const namesAt =
+    'translate(' +
+    (camera.x + origin.x * camera.zoom) +
+    ' ' +
+    (camera.y + origin.y * camera.zoom) +
+    ')';
 
   return (
     <div
@@ -852,29 +868,10 @@ export function MapGraph({
                     marker={instanceId + '-arrow'}
                   />
                 </g>
-                <g
-                  className="graph-edges graph-edges--lit"
-                  strokeWidth={Math.max(2, 1.3 / scale)}
-                >
-                  <Edges
-                    edges={litEdges}
-                    positions={positions}
-                    radii={radii}
-                    marker={instanceId + '-arrow-lit'}
-                  />
-                </g>
               </g>
               {/* The links: what is pressed, focused and read out. Their dots
                   are drawn above them, and let the pointer through. */}
               <g className="graph-nodes" style={hitStyle}>
-                {ringAt && (
-                  <circle
-                    className="graph-focus-ring"
-                    cx={ringAt.x}
-                    cy={ringAt.y}
-                    r={radii.get(focused!)! * dotScale + Math.max(6, 4 / scale)}
-                  />
-                )}
                 <Anchors
                   nodes={drawnNodes}
                   positions={positions}
@@ -929,29 +926,58 @@ export function MapGraph({
                     />
                   ))}
                 </g>
-                {dots.single.map((node) => (
-                  <Shape
-                    key={node.key}
-                    node={node}
-                    at={positions.get(node.key)!}
-                    radius={radii.get(node.key)! * dotScale}
-                    outline={outlineLit}
-                    isFocus={node.key === current}
-                    lit={node.key === active || !!beside?.has(node.key)}
-                  />
-                ))}
               </g>
+            </g>
+            {/* Plates under the names that found no clear place (see
+                placeMapLabels); above them the lines drawn in ink, then the
+                names, and above everything the dots drawn in ink: the current
+                item, the one pointed at and the items they link to, which a
+                name never hides. */}
+            <g
+              className="graph-plates"
+              aria-hidden="true"
+              transform={namesAt}
+            >
+              {namedNodes.map((node) =>
+                plated.has(node.key) ? (
+                  <rect
+                    key={node.key}
+                    ref={(element) => registerPlate(node.key, element)}
+                    className="graph-name-plate"
+                    data-plate-of={node.key}
+                    rx="4"
+                  />
+                ) : null,
+              )}
+            </g>
+            <g className="graph-inked" transform={transform} aria-hidden="true">
+              <g
+                className={
+                  'graph-lines graph-edges graph-edges--lit' +
+                  (far ? ' is-far' : '')
+                }
+                strokeWidth={Math.max(2, 1.3 / scale)}
+              >
+                <Edges
+                  edges={litEdges}
+                  positions={positions}
+                  radii={radii}
+                  marker={instanceId + '-arrow-lit'}
+                />
+              </g>
+              {ringAt && (
+                <circle
+                  className="graph-focus-ring"
+                  cx={ringAt.x}
+                  cy={ringAt.y}
+                  r={radii.get(focused!)! * dotScale + Math.max(6, 4 / scale)}
+                />
+              )}
             </g>
             <g
               className="graph-names"
               aria-hidden="true"
-              transform={
-                'translate(' +
-                (camera.x + origin.x * camera.zoom) +
-                ' ' +
-                (camera.y + origin.y * camera.zoom) +
-                ')'
-              }
+              transform={namesAt}
               fontSize={nameFont}
               strokeWidth={nameHalo}
             >
@@ -967,6 +993,30 @@ export function MapGraph({
                 onEnter={enter}
                 onLeave={leave}
               />
+            </g>
+            <g
+              className="graph-inked graph-shapes"
+              transform={transform}
+              aria-hidden="true"
+            >
+              {dots.single.map((node) => (
+                <Shape
+                  key={node.key}
+                  node={node}
+                  at={positions.get(node.key)!}
+                  radius={radii.get(node.key)! * dotScale}
+                  outline={
+                    node.key === current ||
+                    node.key === active ||
+                    !!beside?.has(node.key)
+                      ? outlineLit
+                      : outline
+                  }
+                  isFocus={node.key === current}
+                  lit={node.key === active || !!beside?.has(node.key)}
+                  over={over.has(node.key)}
+                />
+              ))}
             </g>
           </svg>
           {!compact && (
@@ -1197,7 +1247,8 @@ const Anchor = memo(function Anchor({
 
 /**
  * A dot drawn on its own: the current item, a lit one, a post or an asset,
- * and one under a plated name, which recedes behind it.
+ * one under a plated name, which recedes behind it, and one of an item that
+ * name links to, drawn above the plate (over).
  */
 const Shape = memo(function Shape({
   node,
@@ -1207,6 +1258,7 @@ const Shape = memo(function Shape({
   isFocus = false,
   lit = false,
   under = false,
+  over = false,
 }: {
   node: GraphNode;
   at: Position;
@@ -1216,13 +1268,15 @@ const Shape = memo(function Shape({
   isFocus?: boolean;
   lit?: boolean;
   under?: boolean;
+  over?: boolean;
 }) {
   const shared = {
     className:
       'graph-node-shape' +
       (isFocus ? ' is-focus' : '') +
       (lit ? ' is-lit' : '') +
-      (under ? ' is-under' : ''),
+      (under ? ' is-under' : '') +
+      (over ? ' is-over' : ''),
     'data-shape-of': node.key,
     style: { strokeWidth: outline },
   };
@@ -1311,7 +1365,10 @@ const Name = memo(function Name({
       target={embed ? '_top' : undefined}
       rel={isResource(node) ? 'noopener noreferrer' : undefined}
       className={
-        'graph-name' + (isFocus ? ' is-focus' : '') + (lit ? ' is-lit' : '')
+        'graph-name' +
+        (isFocus ? ' is-focus' : '') +
+        (lit ? ' is-lit' : '') +
+        (plated ? ' is-plated' : '')
       }
       data-name-of={node.key}
       data-place={place}
@@ -1319,7 +1376,6 @@ const Name = memo(function Name({
       onMouseEnter={() => onEnter(node.key)}
       onMouseLeave={() => onLeave(node.key)}
     >
-      {plated && <rect className="graph-name-plate" rx="4" />}
       <text className="graph-label" textAnchor={anchor}>
         {mapLabelLines(node.title).map((line, i) => (
           <tspan x="0" dy={i ? '1.25em' : '0'} key={i}>

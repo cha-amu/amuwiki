@@ -106,7 +106,7 @@ function SmallWholeGraph(props: Props) {
     return !compactNamesOverlap(
       selected.nodes,
       layout,
-      planCompactLabels(selected.nodes, layout, size.width, drawingHeight),
+      planCompactLabels(selected.nodes, layout, size.width, drawingHeight, focus),
       size.width,
       drawingHeight,
     );
@@ -167,7 +167,7 @@ function SmallGraph({
   const compactPlan = useMemo(
     () =>
       compact
-        ? planCompactLabels(selected.nodes, layout, size.width, drawingHeight)
+        ? planCompactLabels(selected.nodes, layout, size.width, drawingHeight, focus)
         : null,
     [compact, drawingHeight, layout, selected.nodes, size.width],
   );

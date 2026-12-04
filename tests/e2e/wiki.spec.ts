@@ -997,8 +997,9 @@ const termWiki = (groups: number[], unlinked: number) => {
 // What a reader sees: names in view that touch another name or another item's
 // dot. The large map draws the dots of one size as one path of subpaths
 // without length, as wide as its stroke, and the others as shapes of their own.
-// Dots receding behind a name on a plate are counted apart (faded); every item
-// keeps its dot, so dots drawn and faded together make the items drawn.
+// Dots receding behind a name on a plate are counted apart (faded), as are the
+// dots drawn in ink above such a name (inked); every item keeps its dot, so
+// dots drawn and faded together make the items drawn.
 const clashes = (page: Page) =>
   page.evaluate(() => {
     const inView = (box: DOMRect) =>
@@ -1014,6 +1015,7 @@ const clashes = (page: Page) =>
     const names = [...document.querySelectorAll('.graph-name')]
       .map((element) => ({
         key: element.getAttribute('data-name-of'),
+        plated: element.classList.contains('is-plated'),
         box: element.querySelector('text')!.getBoundingClientRect(),
       }))
       .filter((name) => inView(name.box));
@@ -1033,7 +1035,7 @@ const clashes = (page: Page) =>
       centres.find(
         (centre) => Math.abs(centre.x - x) < 0.5 && Math.abs(centre.y - y) < 0.5,
       )?.key ?? null;
-    const dots: Array<{ key: string | null; box: DOMRect }> = [];
+    const dots: Array<{ key: string | null; box: DOMRect; ink?: boolean }> = [];
     for (const path of document.querySelectorAll<SVGPathElement>(
       '.graph-dot-rim',
     )) {
@@ -1051,19 +1053,29 @@ const clashes = (page: Page) =>
     }
     for (const shape of document.querySelectorAll(
       '.graph-node-shape:not(.is-under)',
-    ))
-      dots.push({
+    )) {
+      const dot = {
         key: shape.getAttribute('data-shape-of'),
         box: shape.getBoundingClientRect(),
-      });
+        ink: ['is-focus', 'is-lit', 'is-over'].some((name) =>
+          shape.classList.contains(name),
+        ),
+      };
+      const same = dots.findIndex((other) => other.key === dot.key);
+      if (same >= 0) dots[same] = dot;
+      else dots.push(dot);
+    }
     const faded = document.querySelectorAll('.graph-node-shape.is-under').length;
     const found: string[] = [];
+    let inked = 0;
     names.forEach((a, i) => {
       for (const b of names.slice(i + 1))
         if (touch(a.box, b.box)) found.push(a.key + ' on ' + b.key);
       for (const dot of dots)
-        if (dot.key !== a.key && touch(a.box, dot.box))
-          found.push(a.key + ' on dot ' + dot.key);
+        if (dot.key !== a.key && touch(a.box, dot.box)) {
+          if (dot.ink && a.plated) inked++;
+          else found.push(a.key + ' on dot ' + dot.key);
+        }
     });
     return {
       found,
@@ -1077,6 +1089,7 @@ const clashes = (page: Page) =>
       ).length,
       dotsOutside: dots.filter((dot) => !inView(dot.box)).length,
       faded,
+      inked,
       drawn: new Set(dots.map((dot) => dot.key)).size + faded,
     };
   });
@@ -1097,6 +1110,7 @@ test('the large map opens on the surroundings of its document and switches to th
     outside: 0,
     dotsOutside: 0,
     faded: 0,
+    inked: 0,
     drawn: 6,
   });
   await page.screenshot({ path: evidence('map-near', info.project.name) });
@@ -1176,6 +1190,21 @@ test('a wiki of hundreds of documents fits the frame, names what has room and mo
     const pointing = await clashes(page);
     expect(pointing.found).toEqual([]);
     expect(pointing.drawn).toBe(await page.locator('.graph-node').count());
+    // The name sits by its own dot, as close as any name to its dot: a reader
+    // tells at once whose name it is.
+    const name = (await page
+      .locator(`[data-name-of="${hub}"] text`)
+      .boundingBox())!;
+    const own = (await page
+      .locator(`[data-shape-of="${hub}"]`)
+      .boundingBox())!;
+    const gap = Math.max(
+      name.x - (own.x + own.width),
+      own.x - (name.x + name.width),
+      name.y - (own.y + own.height),
+      own.y - (name.y + name.height),
+    );
+    expect(gap).toBeLessThanOrEqual(6);
     await page.screenshot({ path: evidence('map-526-pointing', info.project.name) });
     await page.mouse.move(2, 400);
   }
