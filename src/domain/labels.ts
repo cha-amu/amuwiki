@@ -419,7 +419,9 @@ export function settleCompactLabels(
  * The box of a small map's name in screen pixels under the initial camera,
  * around its dot at (x, y) with the drawing at scale `fit`. Below its dot the
  * letters start `reach` below the dot's centre (18px, or 35 drawing units
- * once that is more); above it and beside it they keep the same distance.
+ * once that is more); above it their box keeps the same distance, and beside
+ * it the letters themselves keep the distance the letters below keep, as
+ * seen (see mapNameBox).
  * Below or above, the name is centred `shift` from its dot; beside it, it is
  * centred on the dot's height.
  */
@@ -439,7 +441,13 @@ export function compactLabelBox(
     (label.lines.length - 1) * LABEL_LINE_HEIGHT;
   const place = label.place ?? 'below';
   if (place === 'right' || place === 'left') {
-    const left = place === 'right' ? x + reach : x - reach - width;
+    const near = nearEdge(
+      reach + INK_TOP * COMPACT_LABEL_PX,
+      (place === 'right' ? INK_START : INK_END) * COMPACT_LABEL_PX,
+      0,
+      false,
+    );
+    const left = place === 'right' ? x + near : x - near - width;
     return {
       left,
       right: left + width,
@@ -474,8 +482,14 @@ export function compactLabelAnchor(
   const place = label.place ?? 'below';
   if (place === 'right' || place === 'left') {
     const height = (LABEL_ASCENT + LABEL_DESCENT) * font + below;
+    const near = nearEdge(
+      reach + INK_TOP * font,
+      (place === 'right' ? INK_START : INK_END) * font,
+      0,
+      false,
+    );
     return {
-      x: (place === 'right' ? reach : -reach) / scale,
+      x: (place === 'right' ? near : -near) / scale,
       y: (LABEL_ASCENT * font - height / 2) / scale,
       anchor: place === 'right' ? 'start' : 'end',
     };
@@ -520,6 +534,43 @@ const MAP_LABEL_GAP_PX = 3;
 const LABEL_ASCENT = 0.85;
 const LABEL_DESCENT = 0.3;
 const LABEL_LINE_PITCH = 1.25;
+/**
+ * Where the letters of the map font (OmuDaye) lie in a name's box, in em, as
+ * measured in the browser over the published names (medians): their tops
+ * 0.66 above the baseline and their bottoms 0.06 below it, the first letter
+ * starting 0.02 after the text's start and the last ending 0.1 before its
+ * end. The box (LABEL_ASCENT, LABEL_DESCENT) leaves more room above and
+ * below the letters than before and after them.
+ */
+const INK_ASCENT = 0.66;
+const INK_DESCENT = 0.06;
+const INK_START = 0.02;
+const INK_END = 0.1;
+/** The room a name's box leaves above its letters, in em. */
+const INK_TOP = LABEL_ASCENT - INK_ASCENT;
+/** The room a name's box leaves below its letters, in em. */
+const INK_BOTTOM = LABEL_DESCENT - INK_DESCENT;
+
+/**
+ * How far the near box edge of a name beside or at a slant from its dot lies
+ * from the dot's centre, so that its letters lie `reach` from the centre as
+ * seen: beside the dot their near end, at a slant their near corner. `across`
+ * is the room the box leaves before the near end of the letters, `down` the
+ * room it leaves above or below them on the dot's side. For a slant the
+ * distance is the same across and down.
+ */
+function nearEdge(
+  reach: number,
+  across: number,
+  down: number,
+  slant: boolean,
+): number {
+  if (!slant) return reach - across;
+  // (near + across)² + (near + down)² = reach²
+  return (
+    (Math.sqrt(2 * reach * reach - (across - down) ** 2) - across - down) / 2
+  );
+}
 
 /**
  * Width of a name in em. The map font (OmuDaye) and its fallbacks were measured
@@ -668,21 +719,17 @@ export type NamePlace =
   | 'above-right'
   | 'above-left';
 type Box = { left: number; right: number; top: number; bottom: number };
-/** A diagonal name starts where a corner of its box meets the dot's rim at 45°. */
-const DIAGONAL = Math.SQRT1_2;
 
 /**
  * The box of a name at a place, around its node's centre, in drawing units.
- * The map puts the text there (see mapNameAnchor).
+ * The map puts the text there (see mapNameAnchor). Beside the dot and at a
+ * slant from it, the letters keep the gap from the dot that they keep below
+ * it, as seen: measured to the letters themselves, not to their box, which
+ * leaves more room above them than before them.
  */
-export function mapNameBox(
-  shape: MapNodeShape,
-  place: NamePlace,
-  scale: number,
-): Box {
+export function mapNameBox(shape: MapNodeShape, place: NamePlace): Box {
   const width = 2 * shape.halfWidth;
   const height = shape.bottom - shape.top;
-  const reach = shape.radius + MAP_LABEL_GAP_PX / scale;
   if (place === 'below' || place === 'above') {
     const box = {
       left: -shape.halfWidth,
@@ -695,7 +742,14 @@ export function mapNameBox(
       : { ...box, top: -shape.bottom, bottom: -shape.top };
   }
   const side = place === 'right' || place === 'left';
-  const near = side ? reach : reach * DIAGONAL;
+  // The letters below the dot start this far from its centre.
+  const reach = shape.top + INK_TOP * shape.font;
+  const near = nearEdge(
+    reach,
+    (place.endsWith('right') ? INK_START : INK_END) * shape.font,
+    (place.startsWith('below') ? INK_TOP : INK_BOTTOM) * shape.font,
+    !side,
+  );
   const [left, right] = place.endsWith('right')
     ? [near, near + width]
     : [-near - width, -near];
@@ -715,9 +769,8 @@ export function mapNameBox(
 export function mapNameAnchor(
   shape: MapNodeShape,
   place: NamePlace,
-  scale: number,
 ): { x: number; y: number } {
-  const box = mapNameBox(shape, place, scale);
+  const box = mapNameBox(shape, place);
   return {
     x:
       place === 'below' || place === 'above'
@@ -797,7 +850,7 @@ export function placeMapLabels(
   if (!onlyNamed) for (let i = 0; i < count; i++) addDot(i);
   /** The box on screen, with the clear space names keep around them. */
   const boxAt = (i: number, place: NamePlace): Box => {
-    const box = mapNameBox(items[i].shape, place, scale);
+    const box = mapNameBox(items[i].shape, place);
     return {
       left: dotX[i] + box.left * scale - GAP,
       right: dotX[i] + box.right * scale + GAP,

@@ -176,7 +176,18 @@ describe('settleCompactLabels', () => {
       const box = compactLabelBox(x, y, labels.get(node.key)!, fit);
       // Clear of the column of lines, and beside its own dot.
       expect(box.left > 100 || box.right < 100 || box.bottom < 40 || box.top > 160).toBe(true);
-      expect(Math.max(box.left - x, x - box.right, box.top - y, y - box.bottom)).toBeLessThan(10);
+      expect(Math.max(box.left - x, x - box.right, box.top - y, y - box.bottom)).toBeLessThan(14);
+    }
+  });
+  it('keeps the letters beside a dot as far from it as the letters below it, as seen', () => {
+    // OmuDaye's letters, measured in the browser: tops 0.66em above the
+    // baseline, the first letter 0.02em after the start, the last 0.1em
+    // before the end; the box reaches 0.85em above the baseline.
+    const label = (place?: 'right' | 'left') => ({ lines: ['공든탑'], shift: 0, place });
+    for (const fit of [0.25, 0.6]) {
+      const below = compactLabelBox(0, 0, label(), fit).top + 0.19 * 10;
+      expect(compactLabelBox(0, 0, label('right'), fit).left + 0.02 * 10).toBeCloseTo(below, 5);
+      expect(-(compactLabelBox(0, 0, label('left'), fit).right - 0.1 * 10)).toBeCloseTo(below, 5);
     }
   });
 });
@@ -249,7 +260,7 @@ describe('names on the large map', () => {
     place: NamePlace,
   ) => {
     const item = items.find((other) => other.key === key)!;
-    const box = mapNameBox(item.shape, place, 1);
+    const box = mapNameBox(item.shape, place);
     const left = item.x + box.left;
     const right = item.x + box.right;
     const top = item.y + box.top;
@@ -319,7 +330,7 @@ describe('names on the large map', () => {
     expect(placeMapLabels(items, 1).names.get('middle')).toBe('below');
     const names = placeMapLabels(items, 1, false, lines).names;
     for (const item of items) {
-      const box = mapNameBox(item.shape, names.get(item.key)!, 1);
+      const box = mapNameBox(item.shape, names.get(item.key)!);
       // Off the column of lines: beside its dot, or past either end.
       expect(
         box.left > 0 || box.right < 0 || item.y + box.bottom < 0 || item.y + box.top > 200,
@@ -380,7 +391,7 @@ describe('names on the large map', () => {
   });
   it('keeps a forced name beside its dot among linked dots, which stay above its plate', () => {
     const keys = Array.from({ length: 8 }, (_, i) => 'r' + i);
-    const items = ring(14, { links: keys });
+    const items = ring(30, { links: keys });
     const placed = placeMapLabels(items, 1);
     const place = placed.names.get('a')!;
     // Every place beside the dot holds linked dots: the name takes one of
@@ -390,6 +401,44 @@ describe('names on the large map', () => {
     expect(placed.plated.has('a')).toBe(true);
     for (const key of beside) expect(placed.over.has(key)).toBe(true);
     expect(placed.under.size).toBe(0);
+  });
+  it('keeps the letters as far from the dot beside it and at a slant as below it, as seen', () => {
+    // OmuDaye's letters, measured in the browser: tops 0.66em above the
+    // baseline, bottoms 0.06em below it, the first letter 0.02em after the
+    // start and the last 0.1em before the end.
+    const places: NamePlace[] = [
+      'below',
+      'above',
+      'right',
+      'left',
+      'below-right',
+      'below-left',
+      'above-right',
+      'above-left',
+    ];
+    for (const [title, degree, focus, scale] of [
+      ['공든탑', 1, false, 1],
+      ['아무위키 문서 작성 기준', 6, true, 1],
+      ['드롭다운', 3, false, 0.15],
+    ] as const) {
+      const shape = mapNodeShape(title, degree, focus, scale);
+      const gap = (place: NamePlace) => {
+        const box = mapNameBox(shape, place);
+        const first = box.top + 0.85 * shape.font;
+        const last = first + (shape.lines.length - 1) * 1.25 * shape.font;
+        const top = first - 0.66 * shape.font;
+        const bottom = last + 0.06 * shape.font;
+        const left = place.endsWith('right') ? box.left + 0.02 * shape.font : box.left;
+        const right = place.endsWith('left') ? box.right - 0.1 * shape.font : box.right;
+        const dx = Math.max(left, 0, -right);
+        const dy = Math.max(top, 0, -bottom);
+        return (Math.hypot(dx, dy) - shape.radius) * scale;
+      };
+      const below = gap('below');
+      // Above, the box leaves 0.05em more room under the letters than over them.
+      expect(Math.abs(gap('above') - below)).toBeLessThan(0.06 * shape.font * scale);
+      for (const place of places.slice(2)) expect(gap(place)).toBeCloseTo(below, 5);
+    }
   });
   it('puts a name on the side the layout gave it room on', () => {
     expect(visibleMapLabels([at('a', 0, 0, { above: true })], 1).get('a')).toBe(
