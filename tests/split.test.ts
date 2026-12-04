@@ -46,10 +46,14 @@ describe("splitting the published snapshot", () => {
       });
     }
   });
-  it("gathers every body for search and records the snapshot it came from", () => {
+  it("gathers every body and source for search and records the snapshot it came from", () => {
     const { search, manifest } = splitSnapshot(index, sha);
     expect(search.documents).toEqual(
-      index.documents.map((doc) => ({ id: doc.id, body: doc.body })),
+      index.documents.map((doc) => ({
+        id: doc.id,
+        body: doc.body,
+        sources: doc.sources,
+      })),
     );
     expect(manifest).toEqual({
       version: 2,

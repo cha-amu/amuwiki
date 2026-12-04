@@ -54,11 +54,15 @@ export interface PublicWikiDocumentFile {
   body: string;
   sources: { label: string; url: string }[];
 }
-/** Every body, for full-text search. Fetched only when a reader searches. */
+/** Every body and source, for full-text search. Fetched only when a reader searches. */
 export interface PublicWikiSearch {
   version: 2;
   generatedAt: string;
-  documents: { id: string; body: string }[];
+  documents: {
+    id: string;
+    body: string;
+    sources: { label: string; url: string }[];
+  }[];
 }
 /** Identifies the snapshot the split files were made from. */
 export interface PublicWikiManifest {

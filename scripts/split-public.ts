@@ -15,7 +15,7 @@ import { splitSnapshot } from "../src/domain/split.ts";
 // splits it into the files the blog and the map fetch:
 //   wiki-index.json     the list (no bodies) - loaded by the blog and the map
 //   docs/<name>.json    one document's body and sources - loaded when it is opened
-//   wiki-search.json    every body - loaded when a reader searches
+//   wiki-search.json    every body and source - loaded when a reader searches
 //   wiki-manifest.json  which snapshot these files were made from
 const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;
 const snapshotFile = new URL("../data/wiki.json", import.meta.url);

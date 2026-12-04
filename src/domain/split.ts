@@ -110,7 +110,11 @@ export function splitSnapshot(
     search: {
       version: 2,
       generatedAt: index.generatedAt,
-      documents: index.documents.map((doc) => ({ id: doc.id, body: doc.body })),
+      documents: index.documents.map((doc) => ({
+        id: doc.id,
+        body: doc.body,
+        sources: doc.sources,
+      })),
     },
     manifest: {
       version: 2,
