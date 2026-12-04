@@ -17,7 +17,7 @@ const { wikiUrl } = resolveConfig(
 const documentId = fixture.documents[0].id;
 const focus = `doc:${documentId}`;
 const fixtureRoute = async (page: Page) =>
-  page.route('**/wiki.json', (route) => route.fulfill({ json: fixture }));
+  page.route('**/wiki-index.json', (route) => route.fulfill({ json: fixture }));
 // The parent repository owns the blog UI. This sentinel only verifies the
 // navigation destination, without depending on a live/deployed blog route.
 const blogRoute = async (page: Page) => {
@@ -87,7 +87,7 @@ test('visitor routes redirect to the blog without fetching the public index', as
   await blogRoute(page);
   const indexRequests: string[] = [];
   page.on('request', (request) => {
-    if (new URL(request.url()).pathname.endsWith('/wiki.json'))
+    if (new URL(request.url()).pathname.endsWith('/wiki-index.json'))
       indexRequests.push(request.url());
   });
   await page.goto(base);
@@ -121,12 +121,12 @@ test('visitor routes redirect to the blog without fetching the public index', as
 test('an empty public graph and an unknown local focus are distinct', async ({
   page,
 }) => {
-  await page.route('**/wiki.json', (route) =>
+  await page.route('**/wiki-index.json', (route) =>
     route.fulfill({ json: { ...fixture, documents: [], resources: [] } }),
   );
   await page.goto(embedUrl(undefined, 'all', base));
   await expect(page.getByText('아직 공개된 문서가 없어요.')).toBeVisible();
-  await page.unroute('**/wiki.json');
+  await page.unroute('**/wiki-index.json');
   await fixtureRoute(page);
   await page.goto(embedUrl('doc:missing', 'local', base));
   await expect(page.getByText('이 항목을 찾을 수 없어요.')).toBeVisible();
@@ -154,19 +154,19 @@ test('all-scope graph links target blog documents and canonical public resources
 test('unpublished, failed fetch and invalid public index have different states', async ({
   page,
 }) => {
-  await page.route('**/wiki.json', (route) => route.fulfill({ status: 404 }));
+  await page.route('**/wiki-index.json', (route) => route.fulfill({ status: 404 }));
   await page.goto(embedUrl(undefined, 'all', base));
   await expect(
     page.getByRole('heading', { name: '아직 공개본이 없어요.' }),
   ).toBeVisible();
-  await page.unroute('**/wiki.json');
-  await page.route('**/wiki.json', (route) => route.fulfill({ status: 503 }));
+  await page.unroute('**/wiki-index.json');
+  await page.route('**/wiki-index.json', (route) => route.fulfill({ status: 503 }));
   await page.getByRole('button', { name: '다시 불러오기' }).click();
   await expect(
     page.getByRole('heading', { name: '문서를 불러오지 못했어요.' }),
   ).toBeVisible();
-  await page.unroute('**/wiki.json');
-  await page.route('**/wiki.json', (route) =>
+  await page.unroute('**/wiki-index.json');
+  await page.route('**/wiki-index.json', (route) =>
     route.fulfill({
       json: { ...fixture, private: ['synthetic-forbidden'] },
     }),
@@ -387,7 +387,7 @@ for (const scope of ['local', 'all'] as const) {
   }, info) => {
     const value = sixNodeFixture();
     await blogRoute(page);
-    await page.route('**/wiki.json', (route) =>
+    await page.route('**/wiki-index.json', (route) =>
       route.fulfill({ json: value }),
     );
     await page.setViewportSize({ width: 198, height: 240 });
@@ -487,7 +487,7 @@ test('341×240 two-node compact graph keeps every label above the map controls',
   // the label offset grows with the drawing and once slid under the controls.
   const value = twoNodeFixture();
   await blogRoute(page);
-  await page.route('**/wiki.json', (route) =>
+  await page.route('**/wiki-index.json', (route) =>
     route.fulfill({ json: value }),
   );
   await page.setViewportSize({ width: 341, height: 240 });
@@ -516,7 +516,7 @@ test('958×240 wide compact graph shows whole names that fit inside the frame', 
   // must not be cut to the eight characters a 198px sidebar needs.
   const value = twoNodeFixture();
   await blogRoute(page);
-  await page.route('**/wiki.json', (route) =>
+  await page.route('**/wiki-index.json', (route) =>
     route.fulfill({ json: value }),
   );
   await page.setViewportSize({ width: 958, height: 240 });
@@ -577,7 +577,7 @@ for (const [scope, mapFocus] of [['local', 'doc:amuwiki'], ['all', undefined]] a
   }, info) => {
     const value = publishedTitlesFixture();
     await blogRoute(page);
-    await page.route('**/wiki.json', (route) => route.fulfill({ json: value }));
+    await page.route('**/wiki-index.json', (route) => route.fulfill({ json: value }));
     await page.setViewportSize({ width: 198, height: 240 });
     await page.goto(`${embedUrl(mapFocus, scope, base)}&compact=1`);
     await expect(page.locator('.graph-node')).toHaveCount(4);
@@ -636,7 +636,7 @@ test('198×240 sidebar maps draw a document without links as its own dot, apart 
     links: [],
   });
   await blogRoute(page);
-  await page.route('**/wiki.json', (route) => route.fulfill({ json: value }));
+  await page.route('**/wiki-index.json', (route) => route.fulfill({ json: value }));
   await page.setViewportSize({ width: 198, height: 240 });
   await page.goto(`${embedUrl(undefined, 'all', base)}&compact=1`);
   await expect(page.locator('.graph-node')).toHaveCount(5);
@@ -707,7 +707,7 @@ test('1100×730 graph caps initial fit for one and two nodes and styles the Engl
       doc.links = [];
     });
     value.resources = [];
-    await page.route('**/wiki.json', (route) =>
+    await page.route('**/wiki-index.json', (route) =>
       route.fulfill({ json: value }),
     );
     await page.goto(`${embedUrl(focus, 'all', base)}&lang=en`);
@@ -759,26 +759,26 @@ test('1100×730 graph caps initial fit for one and two nodes and styles the Engl
     for (const hit of await page.locator('.graph-node-hit').all()) {
       expect((await hit.boundingBox())!.width).toBeGreaterThanOrEqual(27.99);
     }
-    await page.unroute('**/wiki.json');
+    await page.unroute('**/wiki-index.json');
   }
 });
 
 test('English loading, retry and all index failures use the selected language', async ({
   page,
 }) => {
-  await page.route('**/wiki.json', (route) => route.fulfill({ status: 404 }));
+  await page.route('**/wiki-index.json', (route) => route.fulfill({ status: 404 }));
   await page.goto(`${embedUrl(undefined, 'all', base)}&lang=en`);
   await expect(
     page.getByRole('heading', { name: 'Nothing has been published yet.' }),
   ).toBeVisible();
-  await page.unroute('**/wiki.json');
-  await page.route('**/wiki.json', (route) => route.fulfill({ status: 503 }));
+  await page.unroute('**/wiki-index.json');
+  await page.route('**/wiki-index.json', (route) => route.fulfill({ status: 503 }));
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect(
     page.getByRole('heading', { name: 'Could not load documents.' }),
   ).toBeVisible();
-  await page.unroute('**/wiki.json');
-  await page.route('**/wiki.json', (route) =>
+  await page.unroute('**/wiki-index.json');
+  await page.route('**/wiki-index.json', (route) =>
     route.fulfill({ json: { invalid: true } }),
   );
   await page.getByRole('button', { name: 'Try again' }).click();
@@ -787,7 +787,7 @@ test('English loading, retry and all index failures use the selected language', 
       name: 'Could not read the published index.',
     }),
   ).toBeVisible();
-  await page.unroute('**/wiki.json');
+  await page.unroute('**/wiki-index.json');
   await fixtureRoute(page);
   await page.goto(parentUrl({ lang: 'en' }));
   const frame = page.frameLocator('iframe');

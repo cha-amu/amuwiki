@@ -1,11 +1,15 @@
-import { documentKey, resourceKey, resolveTarget, safeUrl } from './wiki.ts';
-import type { PublicWikiIndex } from './wiki.ts';
+import { documentKey, resourceKey, resolveTarget, safeUrl } from "./wiki.ts";
+import type {
+  PublicWikiGraphSource,
+  PublicWikiIndex,
+  PublicWikiList,
+} from "./wiki.ts";
 
 export const MAX_INDEX_BYTES = 8 * 1024 * 1024;
 export class InvalidIndexError extends Error {
   constructor() {
-    super('The public wiki index is invalid.');
-    this.name = 'InvalidIndexError';
+    super("The public wiki index is invalid.");
+    this.name = "InvalidIndexError";
   }
 }
 function assert(condition: unknown): asserts condition {
@@ -15,7 +19,7 @@ function record(
   value: unknown,
   fields: string[],
 ): asserts value is Record<string, unknown> {
-  assert(value !== null && typeof value === 'object' && !Array.isArray(value));
+  assert(value !== null && typeof value === "object" && !Array.isArray(value));
   const keys = Object.keys(value);
   assert(
     keys.length === fields.length &&
@@ -28,7 +32,7 @@ function string(
   empty = false,
 ): asserts value is string {
   assert(
-    typeof value === 'string' &&
+    typeof value === "string" &&
       value.length <= max &&
       (empty || value.trim().length > 0),
   );
@@ -55,35 +59,41 @@ function date(value: unknown) {
 }
 function url(value: unknown) {
   string(value, 8192);
-  assert(safeUrl(value, 'https://blog.chaamu.net/') !== undefined);
+  assert(safeUrl(value, "https://blog.chaamu.net/") !== undefined);
 }
 
 // Fail closed on extra fields, broken references, unsafe URLs and oversized input.
 // Invalid input is never partially rendered and is never cached as a fallback.
 export function validateIndex(value: unknown): PublicWikiIndex {
-  record(value, ['version', 'generatedAt', 'documents', 'resources']);
-  assert(value.version === 1);
+  return validate(value, 1) as PublicWikiIndex;
+}
+
+/** The list built from a snapshot: the same contract without bodies and sources. */
+export function validateList(value: unknown): PublicWikiList {
+  return validate(value, 2) as PublicWikiList;
+}
+
+function validate(value: unknown, version: 1 | 2): unknown {
+  record(value, ["version", "generatedAt", "documents", "resources"]);
+  assert(value.version === version);
   date(value.generatedAt);
   array(value.documents, 5000);
   array(value.resources, 5000);
   let connections = 0;
   for (const doc of value.documents) {
-    record(doc, [
-      'id',
-      'title',
-      'kind',
-      'tags',
-      'body',
-      'links',
-      'sources',
-      'updated',
-    ]);
+    record(
+      doc,
+      version === 1
+        ? ["id", "title", "kind", "tags", "body", "links", "sources", "updated"]
+        : ["id", "title", "kind", "tags", "links", "updated", "lead"],
+    );
     identifier(doc.id);
     string(doc.title);
-    string(doc.body, 1_000_000, true);
+    if (version === 1) string(doc.body, 1_000_000, true);
+    else string(doc.lead, 20_000, true);
     date(doc.updated);
     assert(
-      ['concept', 'project', 'decision', 'question'].includes(
+      ["concept", "project", "decision", "question"].includes(
         doc.kind as string,
       ),
     );
@@ -91,26 +101,27 @@ export function validateIndex(value: unknown): PublicWikiIndex {
     doc.tags.forEach((tag) => string(tag, 100));
     assert(new Set(doc.tags).size === doc.tags.length);
     array(doc.links, 1000);
-    array(doc.sources, 200);
+    const sources = version === 1 ? doc.sources : [];
+    array(sources, 200);
     connections += doc.links.length;
     for (const link of doc.links) {
-      record(link, ['target', 'type']);
+      record(link, ["target", "type"]);
       identifier(link.target);
       assert(
-        ['related', 'uses', 'supports', 'supersedes'].includes(
+        ["related", "uses", "supports", "supersedes"].includes(
           link.type as string,
         ),
       );
     }
-    for (const source of doc.sources) {
-      record(source, ['label', 'url']);
+    for (const source of sources) {
+      record(source, ["label", "url"]);
       string(source.label);
       url(source.url);
     }
   }
   for (const resource of value.resources) {
-    record(resource, ['kind', 'id', 'title', 'url', 'documentIds']);
-    assert(['post', 'asset'].includes(resource.kind as string));
+    record(resource, ["kind", "id", "title", "url", "documentIds"]);
+    assert(["post", "asset"].includes(resource.kind as string));
     identifier(resource.id);
     string(resource.title);
     url(resource.url);
@@ -119,7 +130,7 @@ export function validateIndex(value: unknown): PublicWikiIndex {
     connections += resource.documentIds.length;
   }
   assert(connections <= 50_000);
-  const index = value as unknown as PublicWikiIndex;
+  const index = value as unknown as PublicWikiGraphSource;
   const docIds = new Set(index.documents.map((doc) => doc.id));
   const keys = new Set([
     ...index.documents.map((doc) => documentKey(doc.id)),
@@ -133,51 +144,56 @@ export function validateIndex(value: unknown): PublicWikiIndex {
   for (const resource of index.resources) {
     for (const id of resource.documentIds) assert(docIds.has(id));
   }
-  return index;
+  return value;
 }
 
-export type LoadFailure = 'unpublished' | 'network' | 'invalid';
+export type LoadFailure = "unpublished" | "network" | "invalid";
 export class IndexLoadError extends Error {
   readonly reason: LoadFailure;
   constructor(reason: LoadFailure) {
     super(reason);
     this.reason = reason;
-    this.name = 'IndexLoadError';
+    this.name = "IndexLoadError";
   }
 }
+/**
+ * Loads what the map draws. The site serves the list (wiki-index.json); a full
+ * snapshot is accepted too, for local checks against a fixture or a release asset.
+ */
 export async function loadIndex(
   url: string,
   signal: AbortSignal,
-): Promise<PublicWikiIndex> {
+): Promise<PublicWikiGraphSource> {
   let response: Response;
   try {
+    // Revalidated on every load, so an unchanged list costs no download.
     response = await fetch(url, {
       signal,
-      cache: 'no-store',
-      credentials: 'omit',
+      cache: "no-cache",
+      credentials: "omit",
     });
   } catch (error) {
     if (signal.aborted) throw error;
-    throw new IndexLoadError('network');
+    throw new IndexLoadError("network");
   }
   if (response.status === 404 || response.status === 410)
-    throw new IndexLoadError('unpublished');
-  if (!response.ok) throw new IndexLoadError('network');
-  const contentLength = Number(response.headers.get('content-length'));
-  if (contentLength > MAX_INDEX_BYTES) throw new IndexLoadError('invalid');
+    throw new IndexLoadError("unpublished");
+  if (!response.ok) throw new IndexLoadError("network");
+  const contentLength = Number(response.headers.get("content-length"));
+  if (contentLength > MAX_INDEX_BYTES) throw new IndexLoadError("invalid");
   // Bound the actual streamed body too; Content-Length may be absent or inaccurate.
   const reader = response.body?.getReader();
-  if (!reader) throw new IndexLoadError('invalid');
-  const decoder = new TextDecoder('utf-8', { fatal: true });
+  if (!reader) throw new IndexLoadError("invalid");
+  const decoder = new TextDecoder("utf-8", { fatal: true });
   let bytes = 0;
-  let text = '';
+  let text = "";
   try {
     while (true) {
       let chunk: ReadableStreamReadResult<Uint8Array>;
       try {
         chunk = await reader.read();
       } catch {
-        throw new IndexLoadError('network');
+        throw new IndexLoadError("network");
       }
       if (chunk.done) break;
       bytes += chunk.value.byteLength;
@@ -191,13 +207,16 @@ export async function loadIndex(
   } catch (error) {
     if (signal.aborted) throw error;
     if (error instanceof IndexLoadError) throw error;
-    throw new IndexLoadError('invalid');
+    throw new IndexLoadError("invalid");
   } finally {
     reader.releaseLock();
   }
   try {
-    return validateIndex(JSON.parse(text));
+    const value: unknown = JSON.parse(text);
+    return (value as { version?: unknown } | null)?.version === 2
+      ? validateList(value)
+      : validateIndex(value);
   } catch {
-    throw new IndexLoadError('invalid');
+    throw new IndexLoadError("invalid");
   }
 }

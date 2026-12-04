@@ -7,7 +7,7 @@ describe('publication and blog configuration', () => {
     expect(resolveConfig({}, current)).toEqual({
       wikiUrl: 'https://blog.chaamu.net/wiki/',
       blogUrl: 'https://blog.chaamu.net/',
-      indexUrl: 'http://127.0.0.1:4186/amuwiki/wiki.json',
+      indexUrl: 'http://127.0.0.1:4186/amuwiki/wiki-index.json',
     });
   });
   it.each(['https://blog.chaamu.net', 'https://cha-amu.github.io'])(
@@ -16,7 +16,7 @@ describe('publication and blog configuration', () => {
       expect(resolveConfig({}, `${origin}/amuwiki/?embed=graph`)).toEqual({
         wikiUrl: `${origin}/wiki/`,
         blogUrl: `${origin}/`,
-        indexUrl: `${origin}/amuwiki/wiki.json`,
+        indexUrl: `${origin}/amuwiki/wiki-index.json`,
       });
     },
   );
@@ -32,7 +32,7 @@ describe('publication and blog configuration', () => {
     ).toEqual({
       wikiUrl: 'http://127.0.0.1:5178/wiki/',
       blogUrl: 'http://127.0.0.1:5178/',
-      indexUrl: 'http://127.0.0.1:4186/amuwiki/wiki.json',
+      indexUrl: 'http://127.0.0.1:4186/amuwiki/wiki-index.json',
     });
   });
   it('derives /wiki/ from the blog origin even when its URL contains a path', () => {
@@ -113,7 +113,7 @@ describe('publication and blog configuration', () => {
   it('keeps custom publication bases and index overrides independent of wiki links', () => {
     expect(
       resolveConfig({ BASE_URL: '/snapshot/' }, current).indexUrl,
-    ).toBe('http://127.0.0.1:4186/snapshot/wiki.json');
+    ).toBe('http://127.0.0.1:4186/snapshot/wiki-index.json');
     expect(
       resolveConfig({ VITE_WIKI_INDEX_URL: '/data/wiki.json' }, current)
         .indexUrl,

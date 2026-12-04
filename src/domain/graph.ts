@@ -2,7 +2,7 @@ import { documentKey, resourceKey, resolveTarget } from './wiki';
 import type {
   DocumentKind,
   LinkKind,
-  PublicWikiIndex,
+  PublicWikiGraphSource,
   ResourceKind,
 } from './wiki';
 
@@ -33,7 +33,7 @@ export interface GraphLayout {
   height: number;
 }
 
-export function buildGraph(index: PublicWikiIndex): WikiGraph {
+export function buildGraph(index: PublicWikiGraphSource): WikiGraph {
   const nodes: GraphNode[] = [
     ...index.documents.map((doc) => ({
       key: documentKey(doc.id),

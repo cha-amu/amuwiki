@@ -5,7 +5,7 @@ import { graphMessages } from './domain/i18n';
 import type { Language } from './domain/i18n';
 import { IndexLoadError, loadIndex } from './domain/validation';
 import type { LoadFailure } from './domain/validation';
-import type { PublicWikiIndex } from './domain/wiki';
+import type { PublicWikiGraphSource } from './domain/wiki';
 import { Graph } from './components/Graph';
 import { Icon } from './components/Icons';
 import { useEmbedEscape } from './hooks/useEmbedEscape';
@@ -13,7 +13,7 @@ import { useParentResources } from './hooks/useParentResources';
 
 type IndexState =
   | { status: 'loading' }
-  | { status: 'ready'; index: PublicWikiIndex }
+  | { status: 'ready'; index: PublicWikiGraphSource }
   | { status: 'error'; reason: LoadFailure };
 
 // The blog owns all page layout and document rendering. This app only mounts

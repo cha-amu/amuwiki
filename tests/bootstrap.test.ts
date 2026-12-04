@@ -9,7 +9,7 @@ vi.mock('../src/config', () => ({
   config: {
     wikiUrl: 'http://127.0.0.1:5178/wiki/',
     blogUrl: 'http://127.0.0.1:5178/',
-    indexUrl: 'http://127.0.0.1:4186/amuwiki/wiki.json',
+    indexUrl: 'http://127.0.0.1:4186/amuwiki/wiki-index.json',
   },
 }));
 

@@ -52,7 +52,7 @@ export function resolveConfig(env: Environment, currentUrl: string) {
       safeUrl(
         env.VITE_WIKI_INDEX_URL || env.VITE_PUBLIC_INDEX_URL || '',
         currentUrl,
-      ) || new URL('wiki.json', publicationUrl).href,
+      ) || new URL('wiki-index.json', publicationUrl).href,
     blogUrl,
   };
 }

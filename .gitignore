@@ -8,4 +8,9 @@ test-results/
 playwright-report/
 artifacts/
 *.tsbuildinfo
+data/
 public/wiki.json
+public/wiki-index.json
+public/wiki-search.json
+public/wiki-manifest.json
+public/docs/
