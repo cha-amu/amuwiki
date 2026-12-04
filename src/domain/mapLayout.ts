@@ -969,6 +969,24 @@ function mapLines(
   return lines;
 }
 
+/** The links of the given items, as mapLines draws them. */
+function linesFrom(
+  positions: ReadonlyMap<string, Position>,
+  plan: Pick<MapPlan, 'neighbors'>,
+  keys: Iterable<string>,
+): Float64Array {
+  const values: number[] = [];
+  for (const key of keys) {
+    const a = positions.get(key);
+    if (!a) continue;
+    for (const other of plan.neighbors.get(key) ?? []) {
+      const b = positions.get(other);
+      if (b) values.push(a.x, a.y, b.x, b.y);
+    }
+  }
+  return Float64Array.from(values);
+}
+
 /**
  * What a view at one scale shows. Names go to the most important items first,
  * as far as they fit. While dots keep apart, every item is drawn; in a view
@@ -988,9 +1006,12 @@ export function mapView(
   if (first)
     items.sort((a, b) => Number(first.has(b.key)) - Number(first.has(a.key)));
   const crowded = mapIsCrowded(scale);
-  // A far view draws no lines but those of the item pointed at.
-  const hasForced = !!focus || !!forced?.size;
-  const lines = !crowded && hasForced ? mapLines(positions, plan) : undefined;
+  // Names keep off the lines drawn: all of them, or in a far view only those
+  // of the item lit, the one pointed at or else the current one.
+  const lit = forced?.size ? forced : focus ? [focus] : [];
+  const lines = crowded
+    ? linesFrom(positions, plan, lit)
+    : mapLines(positions, plan);
   const { names, plated, under, over } = placeMapLabels(
     items,
     scale,

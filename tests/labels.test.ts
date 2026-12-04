@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import fixture from './fixtures/public-wiki.json' with { type: 'json' };
 import { buildGraph, layoutGraph, selectGraph } from '../src/domain/graph';
 import {
+  compactLabelBox,
   LABEL_LINE_HEIGHT,
   MAP_MIN_LABEL_PX,
   mapLabelLines,
@@ -151,6 +152,33 @@ describe('settleCompactLabels', () => {
     // Clear of the proof name, two lines wide as its first line.
     expect(box.right).toBeLessThan(140 - (textWidthEm('증명과') * 10 * 0.92) / 2);
   });
+  it('moves a name a line runs through to the first place by its dot clear of lines', () => {
+    // Three items in a column, linked top to middle to bottom.
+    const column = [doc('top', '터널링'), doc('middle', '공든탑'), doc('bottom', '물건쌓는겜')];
+    const layout = frame({ top: [100, 40], middle: [100, 100], bottom: [100, 160] });
+    const plan = {
+      fit,
+      needsRoomBelow: false,
+      labels: new Map(column.map((node) => [node.key, { lines: [node.title], shift: 0 }])),
+    };
+    const edges = [
+      { source: 'doc:top', target: 'doc:middle' },
+      { source: 'doc:middle', target: 'doc:bottom' },
+    ];
+    const labels = settleCompactLabels(column, layout, 196, 200, plan, undefined, edges).labels;
+    // The top name goes above its dot, where no line is; the middle one has
+    // lines above and below and goes beside it; the bottom one stays below.
+    expect(labels.get('doc:top')).toEqual({ lines: ['터널링'], shift: 0, place: 'above' });
+    expect(['right', 'left']).toContain(labels.get('doc:middle')!.place);
+    expect(labels.get('doc:bottom')).toEqual({ lines: ['물건쌓는겜'], shift: 0 });
+    for (const node of column) {
+      const [x, y] = [100, { top: 40, middle: 100, bottom: 160 }[node.id]!];
+      const box = compactLabelBox(x, y, labels.get(node.key)!, fit);
+      // Clear of the column of lines, and beside its own dot.
+      expect(box.left > 100 || box.right < 100 || box.bottom < 40 || box.top > 160).toBe(true);
+      expect(Math.max(box.left - x, x - box.right, box.top - y, y - box.bottom)).toBeLessThan(10);
+    }
+  });
 });
 
 
@@ -283,6 +311,22 @@ describe('names on the large map', () => {
     const placed = placeMapLabels(items, 1, false, [-60, 30, 60, 30]);
     expect(placed.names.get('a')).toBe('above');
     expect(placed.plated.size).toBe(0);
+  });
+  it('moves any name off a line that runs through it, its own item\'s lines as well', () => {
+    // Three items in a column, linked top to middle to bottom.
+    const items = [at('top', 0, 0), at('middle', 0, 100), at('bottom', 0, 200)];
+    const lines = [0, 0, 0, 100, 0, 100, 0, 200];
+    expect(placeMapLabels(items, 1).names.get('middle')).toBe('below');
+    const names = placeMapLabels(items, 1, false, lines).names;
+    for (const item of items) {
+      const box = mapNameBox(item.shape, names.get(item.key)!, 1);
+      // Off the column of lines: beside its dot, or past either end.
+      expect(
+        box.left > 0 || box.right < 0 || item.y + box.bottom < 0 || item.y + box.top > 200,
+      ).toBe(true);
+    }
+    expect(['right', 'left']).toContain(names.get('middle'));
+    expect(names.get('bottom')).toBe('below');
   });
   // Dots in each of the eight places around a forced item's dot.
   const ring = (distance: number, extra: Partial<MapLabelItem> = {}) => [
