@@ -6,6 +6,7 @@ import type { Camera, GraphNode, Position, WikiGraph } from '../domain/graph';
 import { documentUrl, rebaseBlogUrl } from '../domain/navigation';
 import { graphMessages } from '../domain/i18n';
 import {
+  compactLabelAnchor,
   compactNamesOverlap,
   planCompactLabels,
   splitTitle,
@@ -106,7 +107,14 @@ function SmallWholeGraph(props: Props) {
     return !compactNamesOverlap(
       selected.nodes,
       layout,
-      planCompactLabels(selected.nodes, layout, size.width, drawingHeight, focus),
+      planCompactLabels(
+        selected.nodes,
+        layout,
+        size.width,
+        drawingHeight,
+        focus,
+        selected.edges,
+      ),
       size.width,
       drawingHeight,
     );
@@ -167,9 +175,16 @@ function SmallGraph({
   const compactPlan = useMemo(
     () =>
       compact
-        ? planCompactLabels(selected.nodes, layout, size.width, drawingHeight, focus)
+        ? planCompactLabels(
+            selected.nodes,
+            layout,
+            size.width,
+            drawingHeight,
+            focus,
+            selected.edges,
+          )
         : null,
-    [compact, drawingHeight, layout, selected.nodes, size.width],
+    [compact, drawingHeight, layout, selected, size.width, focus],
   );
   const fit = compactPlan
     ? compactPlan.fit
@@ -441,12 +456,14 @@ function SmallGraph({
                         visibleTitle.slice(9),
                       ])
                     : [visibleTitle];
-                const labelShift = compactLabel?.shift
-                  ? compactLabel.shift / screenScale
-                  : 0;
                 const fontSize = compact
                   ? (isFocus ? 11 : 10) / screenScale
                   : Math.max(isFocus ? 21 : 19, 11 / screenScale);
+                // A small map's name sits below its dot, or where no line runs
+                // through it (see settleCompactLabels).
+                const labelAt = compactLabel
+                  ? compactLabelAnchor(compactLabel, screenScale, isFocus ? 11 : 10)
+                  : { x: 0, y: 35, anchor: 'middle' as const };
                 const labelVisible =
                   selected.nodes.length <= 30 ||
                   fit * camera.zoom >= 0.65 ||
@@ -492,8 +509,9 @@ function SmallGraph({
                       )}
                       {labelVisible && (
                         <text
-                          y={compact ? Math.max(35, 18 / screenScale) : 35}
-                          textAnchor="middle"
+                          y={labelAt.y}
+                          textAnchor={labelAt.anchor}
+                          data-place={compactLabel?.place}
                           style={{
                             fontSize,
                             ...(compact ? { strokeWidth: 2 / screenScale } : {}),
@@ -504,7 +522,7 @@ function SmallGraph({
                         >
                           {labelLines.map((line, lineIndex) => (
                             <tspan
-                              x={labelShift}
+                              x={labelAt.x}
                               dy={lineIndex ? '1.25em' : '0'}
                               key={lineIndex}
                             >

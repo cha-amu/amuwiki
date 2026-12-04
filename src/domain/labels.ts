@@ -1,4 +1,4 @@
-import type { GraphLayout, GraphNode } from './graph';
+import type { GraphEdge, GraphLayout, GraphNode } from './graph';
 
 // Compact labels: about 10px glyphs on a 1.25em line pitch, kept 8px apart.
 export const LABEL_CHARACTER_WIDTH = 11;
@@ -8,10 +8,18 @@ const LABEL_GAP = 8;
 // up to twice as large as a typical map, with its names left far below the dots.
 export const COMPACT_MAX_FIT = 0.6;
 
+/** Where a small map's name sits by its dot (see compactLabelBox). */
+export type CompactPlace = 'below' | 'above' | 'right' | 'left';
+
 export type CompactLabel = {
   lines: string[];
-  /** Horizontal shift of the label centre from its node, in screen pixels. */
+  /**
+   * Horizontal shift of the label centre from its node, in screen pixels,
+   * for a name below or above its dot.
+   */
   shift: number;
+  /** Below its dot when absent. */
+  place?: CompactPlace;
 };
 
 export type CompactLabelPlan = {
@@ -188,7 +196,8 @@ export function placeCompactLabels(
 
 /**
  * Plans compact labels, shrinking the drawing once if a second line needs room
- * below, and then settles the labels that would touch another item's dot (see
+ * below, and then settles the labels that would touch another item's dot or
+ * that one of the lines drawn (`edges`) runs through (see
  * settleCompactLabels). `focus` is the item drawn with the larger dot.
  */
 export function planCompactLabels(
@@ -197,6 +206,7 @@ export function planCompactLabels(
   width: number,
   drawingHeight: number,
   focus?: string,
+  edges: readonly Pick<GraphEdge, 'source' | 'target'>[] = [],
 ): CompactLabelPlan {
   let plan = placeCompactLabels(
     nodes,
@@ -216,7 +226,15 @@ export function planCompactLabels(
   // Names that overlap are not drawn this way at all (the whole wiki is then
   // drawn as the large map draws it), so only a plan without overlaps settles.
   if (compactNamesOverlap(nodes, layout, plan, width, drawingHeight)) return plan;
-  return settleCompactLabels(nodes, layout, width, drawingHeight, plan, focus);
+  return settleCompactLabels(
+    nodes,
+    layout,
+    width,
+    drawingHeight,
+    plan,
+    focus,
+    edges,
+  );
 }
 
 /** Drawn dot radius of the small map in drawing units: its circle or box, and half its outline. */
@@ -235,6 +253,14 @@ const compactDotRadius = (node: GraphNode, focus?: string) =>
  * every label does; where no shift does, it is shortened a character at a
  * time, as names in tight spots are, until one does. Labels clear of the dots
  * stay as they are.
+ *
+ * Then a label that one of the lines drawn (`edges`) runs through, or passes
+ * within a pixel of, takes the first place by its dot that no line comes as
+ * near and that clears every other dot and label and the frame's edges: below
+ * its dot still, shifted the least, then above it, then beside it to the
+ * right or left. Where every such place has lines, it takes the one with
+ * fewest, if fewer than where it is. Labels still crossed try again once
+ * others have moved.
  */
 export function settleCompactLabels(
   nodes: readonly GraphNode[],
@@ -243,12 +269,12 @@ export function settleCompactLabels(
   drawingHeight: number,
   plan: CompactLabelPlan,
   focus?: string,
+  edges: readonly Pick<GraphEdge, 'source' | 'target'>[] = [],
 ): CompactLabelPlan {
   const { fit } = plan;
   const CLEAR = 1;
   const originX = (width - layout.width * fit) / 2;
   const originY = (drawingHeight - layout.height * fit) / 2;
-  const baseline = Math.max(35 * fit, 18);
   const points = nodes.map((node) => {
     const point = layout.positions.get(node.key)!;
     return {
@@ -261,25 +287,8 @@ export function settleCompactLabels(
   });
   const labels = new Map(plan.labels);
   type Spot = (typeof points)[number];
-  const boxOf = (p: Spot, label: CompactLabel) => {
-    const half =
-      (Math.max(...label.lines.map(textWidthEm)) *
-        COMPACT_LABEL_PX *
-        MAP_FONT_NARROWER) /
-      2;
-    const x = p.x + label.shift;
-    const y = p.y + baseline;
-    return {
-      left: x - half,
-      right: x + half,
-      top: y - LABEL_ASCENT * COMPACT_LABEL_PX,
-      bottom:
-        y +
-        LABEL_DESCENT * COMPACT_LABEL_PX +
-        (label.lines.length - 1) * LABEL_LINE_HEIGHT,
-    };
-  };
-  type Box = ReturnType<typeof boxOf>;
+  const boxOf = (p: Spot, label: CompactLabel) =>
+    compactLabelBox(p.x, p.y, label, fit);
   /** Whether the box comes nearer another dot than `clear` (a touch: overlap past half a pixel). */
   const onDot = (p: Spot, box: Box, clear: number) =>
     points.some(
@@ -327,7 +336,157 @@ export function settleCompactLabels(
           break search;
         }
   }
+
+  const at = new Map(points.map((p) => [p.key, p]));
+  // Two items linked both ways draw two lines on one path: one line to a reader.
+  const pairs = new Set<string>();
+  const lines: [number, number, number, number][] = [];
+  for (const edge of edges) {
+    const a = at.get(edge.source);
+    const b = at.get(edge.target);
+    const pair = [edge.source, edge.target].sort().join('\n');
+    if (!a || !b || pairs.has(pair)) continue;
+    pairs.add(pair);
+    lines.push([a.x, a.y, b.x, b.y]);
+  }
+  /** How many lines run through the letters or pass within a pixel of them. */
+  const crossing = (box: Box) => {
+    const letters = {
+      left: box.left - 1,
+      right: box.right + 1,
+      top: box.top - 1,
+      bottom: box.bottom + 1,
+    };
+    let count = 0;
+    for (const [x0, y0, x1, y1] of lines)
+      if (segmentMeetsBox(x0, y0, x1, y1, letters)) count++;
+    return count;
+  };
+  const allowed = (p: Spot, box: Box) =>
+    box.left >= 2 &&
+    box.right <= width - 2 &&
+    box.top >= 2 &&
+    box.bottom <= drawingHeight - 4 &&
+    !onDot(p, box, CLEAR) &&
+    !onLabel(p, box);
+  // A name that moves can leave room for one met before it: names still
+  // crossed try again, until none moves.
+  for (let moved = lines.length > 0, round = 0; moved && round < 4; round++) {
+    moved = false;
+    for (const p of points) {
+      const label = labels.get(p.key)!;
+      let fewest = crossing(boxOf(p, label));
+      if (!fewest) continue;
+      // Below or above its dot a name reaches over the dot: the shifts that
+      // keep it there, the least first (from where it is, below; above, from
+      // the middle). Then beside the dot.
+      const half = boxOf(p, { lines: label.lines, shift: 0 }).right - p.x;
+      const shifts = (from: number) => {
+        const list: number[] = [];
+        for (let shift = Math.ceil(-half); shift <= Math.floor(half); shift++)
+          list.push(shift);
+        return list.sort(
+          (a, b) => Math.abs(a - from) - Math.abs(b - from) || b - a,
+        );
+      };
+      const candidates: CompactLabel[] = [
+        ...shifts(label.shift).map((shift) => ({ lines: label.lines, shift })),
+        ...shifts(0).map((shift) => ({
+          lines: label.lines,
+          shift,
+          place: 'above' as const,
+        })),
+        { lines: label.lines, shift: 0, place: 'right' },
+        { lines: label.lines, shift: 0, place: 'left' },
+      ];
+      for (const candidate of candidates) {
+        const box = boxOf(p, candidate);
+        if (!allowed(p, box)) continue;
+        const count = crossing(box);
+        if (count < fewest) {
+          fewest = count;
+          labels.set(p.key, candidate);
+          moved = true;
+          if (!count) break;
+        }
+      }
+    }
+  }
   return { ...plan, labels };
+}
+
+/**
+ * The box of a small map's name in screen pixels under the initial camera,
+ * around its dot at (x, y) with the drawing at scale `fit`. Below its dot the
+ * letters start `reach` below the dot's centre (18px, or 35 drawing units
+ * once that is more); above it and beside it they keep the same distance.
+ * Below or above, the name is centred `shift` from its dot; beside it, it is
+ * centred on the dot's height.
+ */
+export function compactLabelBox(
+  x: number,
+  y: number,
+  label: CompactLabel,
+  fit: number,
+): Box {
+  const reach = Math.max(35 * fit, 18) - LABEL_ASCENT * COMPACT_LABEL_PX;
+  const width =
+    Math.max(...label.lines.map(textWidthEm)) *
+    COMPACT_LABEL_PX *
+    MAP_FONT_NARROWER;
+  const height =
+    (LABEL_ASCENT + LABEL_DESCENT) * COMPACT_LABEL_PX +
+    (label.lines.length - 1) * LABEL_LINE_HEIGHT;
+  const place = label.place ?? 'below';
+  if (place === 'right' || place === 'left') {
+    const left = place === 'right' ? x + reach : x - reach - width;
+    return {
+      left,
+      right: left + width,
+      top: y - height / 2,
+      bottom: y + height / 2,
+    };
+  }
+  const centre = x + label.shift;
+  const top = place === 'below' ? y + reach : y - reach - height;
+  return {
+    left: centre - width / 2,
+    right: centre + width / 2,
+    top,
+    bottom: top + height,
+  };
+}
+
+/**
+ * Where the text of a small map's name starts, around its dot in drawing
+ * units, with the drawing shown at `scale` (its fit times the zoom) and glyphs
+ * `font` pixels high: the first baseline, at the middle of the name below or
+ * above its dot and at its near end beside it (see compactLabelBox).
+ */
+export function compactLabelAnchor(
+  label: CompactLabel,
+  scale: number,
+  font = COMPACT_LABEL_PX,
+): { x: number; y: number; anchor: 'middle' | 'start' | 'end' } {
+  const offset = Math.max(35 * scale, 18);
+  const reach = offset - LABEL_ASCENT * font;
+  const below = (label.lines.length - 1) * LABEL_LINE_PITCH * font;
+  const place = label.place ?? 'below';
+  if (place === 'right' || place === 'left') {
+    const height = (LABEL_ASCENT + LABEL_DESCENT) * font + below;
+    return {
+      x: (place === 'right' ? reach : -reach) / scale,
+      y: (LABEL_ASCENT * font - height / 2) / scale,
+      anchor: place === 'right' ? 'start' : 'end',
+    };
+  }
+  return {
+    x: label.shift / scale,
+    y:
+      (place === 'below' ? offset : -reach - LABEL_DESCENT * font - below) /
+      scale,
+    anchor: 'middle',
+  };
 }
 
 
@@ -592,12 +751,16 @@ export type MapNames = {
  * Chooses the names to show at one scale. Items come most important first; a
  * name is shown when its box, on screen, touches neither a name already chosen
  * nor any other item's dot, on the side of the dot the layout gave it room on
- * or else on the other. Zooming in spreads the items, so more names fit.
+ * or else on the other. Zooming in spreads the items, so more names fit. A
+ * name shown keeps off the lines drawn (`lines`, four coordinates a line in
+ * drawing units), its own item's as much as any: where one runs through its
+ * letters, it takes the first of the eight places around its dot clear of
+ * names, dots and lines, or else the clear one with fewest lines.
  *
  * A forced name is always shown. It takes the first of eight places around
  * its dot that is clear of the forced names before it, of every other dot and
- * of the other items' lines drawn (`lines`, four coordinates a line in
- * drawing units); where none is, the one with least in the way, on a plate.
+ * of the lines drawn; where none is, the one with least in the way, on a
+ * plate when dots or other items' lines are in it.
  * It never leaves its dot, so that it reads as that dot's name. The dots of
  * the items it links to are kept off its letters above all; beside them they
  * are drawn above the plate.
@@ -702,41 +865,105 @@ export function placeMapLabels(
     return free;
   };
   let indexOf: Map<string, number> | undefined;
+  /** The box without the clear space names keep: where the letters are. */
+  const lettersOf = (box: Box): Box => ({
+    left: box.left + GAP,
+    right: box.right - GAP,
+    top: box.top + GAP,
+    bottom: box.bottom - GAP,
+  });
+  // The lines on screen, listed in every cell of a finer grid that they pass
+  // through: built when first asked. Names are small, and a fine grid hands
+  // each one few lines to try.
+  const LINE_CELL = 32;
+  let lineCells: Map<number, number[]> | undefined;
+  let onScreen: Float64Array | undefined;
+  // The query a line was last tried for: each is tried once per query.
+  let tried: Uint32Array | undefined;
+  let query = 0;
+  const lineGrid = () => {
+    if (lineCells) return lineCells;
+    lineCells = new Map();
+    if (!lines) return lineCells;
+    onScreen = new Float64Array(lines.length);
+    for (let k = 0; k < lines.length; k++) onScreen[k] = lines[k] * scale;
+    tried = new Uint32Array(lines.length / 4);
+    const add = (column: number, row: number, k: number) => {
+      const key = cellKey(column, row);
+      const list = lineCells!.get(key);
+      if (list) list.push(k);
+      else lineCells!.set(key, [k]);
+    };
+    for (let k = 0; k < lines.length; k += 4) {
+      // From left to right, column by column: the rows the line spans there.
+      const flip = onScreen[k + 2] < onScreen[k];
+      const x0 = onScreen[flip ? k + 2 : k];
+      const y0 = onScreen[flip ? k + 3 : k + 1];
+      const x1 = onScreen[flip ? k : k + 2];
+      const y1 = onScreen[flip ? k + 1 : k + 3];
+      const slope = x1 > x0 ? (y1 - y0) / (x1 - x0) : 0;
+      const lastColumn = Math.floor(x1 / LINE_CELL);
+      for (let column = Math.floor(x0 / LINE_CELL); column <= lastColumn; column++) {
+        const ya =
+          x1 > x0 ? y0 + slope * (Math.max(x0, column * LINE_CELL) - x0) : y0;
+        const yb =
+          x1 > x0
+            ? y0 + slope * (Math.min(x1, (column + 1) * LINE_CELL) - x0)
+            : y1;
+        const lastRow = Math.floor(Math.max(ya, yb) / LINE_CELL);
+        for (
+          let row = Math.floor(Math.min(ya, yb) / LINE_CELL);
+          row <= lastRow;
+          row++
+        )
+          add(column, row, k);
+      }
+    }
+    return lineCells;
+  };
   /**
-   * How many lines pass through the box: other items' lines, and the item's
-   * own links apart. Those leave its dot in every direction, and a name next
-   * to its dot has them run under it, as every name does.
+   * How many of the lines drawn pass through the box: other items' lines, and
+   * the item's own links apart. Counting stops once both reach `limit`.
    */
-  const linesIn = (i: number, box: Box) => {
+  const linesIn = (i: number, box: Box, limit = Infinity) => {
     let other = 0;
     let own = 0;
     if (!lines) return { other, own };
-    const fromDot = (x: number, y: number) =>
-      Math.abs(x - dotX[i]) < 0.01 && Math.abs(y - dotY[i]) < 0.01;
-    for (let k = 0; k < lines.length; k += 4) {
-      const x0 = lines[k] * scale;
-      const y0 = lines[k + 1] * scale;
-      const x1 = lines[k + 2] * scale;
-      const y1 = lines[k + 3] * scale;
-      if (
-        (x0 < box.left && x1 < box.left) ||
-        (x0 > box.right && x1 > box.right) ||
-        (y0 < box.top && y1 < box.top) ||
-        (y0 > box.bottom && y1 > box.bottom) ||
-        !segmentMeetsBox(x0, y0, x1, y1, box)
-      )
-        continue;
-      if (fromDot(x0, y0) || fromDot(x1, y1)) own++;
-      else other++;
-    }
+    const grid = lineGrid();
+    const at = onScreen!;
+    const mark = ++query;
+    const lastColumn = Math.floor(box.right / LINE_CELL);
+    const lastRow = Math.floor(box.bottom / LINE_CELL);
+    for (let column = Math.floor(box.left / LINE_CELL); column <= lastColumn; column++)
+      for (let row = Math.floor(box.top / LINE_CELL); row <= lastRow; row++) {
+        const list = grid.get(cellKey(column, row));
+        if (!list) continue;
+        for (const k of list) {
+          if (other + own >= limit) return { other, own };
+          if (tried![k / 4] === mark) continue;
+          tried![k / 4] = mark;
+          const x0 = at[k];
+          const y0 = at[k + 1];
+          const x1 = at[k + 2];
+          const y1 = at[k + 3];
+          if (!segmentMeetsBox(x0, y0, x1, y1, box)) continue;
+          if (
+            (Math.abs(x0 - dotX[i]) < 0.01 && Math.abs(y0 - dotY[i]) < 0.01) ||
+            (Math.abs(x1 - dotX[i]) < 0.01 && Math.abs(y1 - dotY[i]) < 0.01)
+          )
+            own++;
+          else other++;
+        }
+      }
     return { other, own };
   };
   /**
    * What lies in the way of a forced name: another name most, then the dots of
    * the items it links to by how much of them lies on its letters (the ones a
    * reader is looking for, drawn above the name), then other dots, then other
-   * items' lines. Other dots and lines recede behind a plate; a linked dot
-   * merely beside the letters weighs little.
+   * lines through its letters, its own links as much as any other. Other dots
+   * and other items' lines recede behind a plate (`plate`); a linked dot
+   * merely beside the letters weighs little, and its own links are drawn above.
    */
   const inTheWay = (i: number, box: Box) => {
     indexOf ??= new Map(items.map((item, j) => [item.key, j]));
@@ -746,13 +973,7 @@ export function placeMapLabels(
       const j = indexOf.get(key);
       if (j !== undefined) linked.add(j);
     }
-    // The box without the clear space names keep: where the letters are.
-    const letters = {
-      left: box.left + GAP,
-      right: box.right - GAP,
-      top: box.top + GAP,
-      bottom: box.bottom - GAP,
-    };
+    const letters = lettersOf(box);
     dotsIn(i, box, (j) => {
       if (!linked.has(j)) cost += 1_000;
       else {
@@ -768,11 +989,11 @@ export function placeMapLabels(
             : 100;
       }
     });
+    // Lines keep out of the clear space around the letters, as dots do: one
+    // passing nearer runs into the name's halo and looks to touch it.
     const { other, own } = linesIn(i, box);
     cost += other;
-    // Where the name needs a plate all the same, its own links weigh half a
-    // line: the plate then covers as little of them as it can.
-    return cost ? cost + own / 2 : 0;
+    return { cost: cost + own, plate: cost };
   };
 
   const names = new Map<string, NamePlace>();
@@ -791,30 +1012,52 @@ export function placeMapLabels(
     if (item.forced) {
       // A forced name stays beside its dot, in the place with least in its way.
       let least = Infinity;
-      for (const candidate of FORCED_PLACES[first]) {
-        const cost = inTheWay(i, withDot(i, boxAt(i, candidate)));
-        if (cost < least) {
-          least = cost;
+      let plate = 0;
+      for (const candidate of PLACES[first]) {
+        const way = inTheWay(i, withDot(i, boxAt(i, candidate)));
+        if (way.cost < least) {
+          least = way.cost;
+          plate = way.plate;
           place = candidate;
           if (!least) break;
         }
       }
-      // Anything in the way, a plate: what recedes lies under it, linked dots
-      // are drawn above it.
-      if (least) {
-        plated.set(item.key, least);
+      // Dots or other items' lines in the way, a plate: what recedes lies
+      // under it, linked dots are drawn above it.
+      if (plate) {
+        plated.set(item.key, plate);
         const links = new Set(item.links || []);
         dotsIn(i, boxAt(i, place!), (j) => {
           (links.has(items[j].key) ? over : under).add(items[j].key);
         });
       }
     } else {
+      // A name is shown when the side of its dot the layout gave it room on, or
+      // the other, is clear of names and dots. It then takes the first place
+      // beside its dot clear of them that no line runs through, its own links
+      // as well as others'; where every such place has lines, the fewest.
       const second: NamePlace = first === 'below' ? 'above' : 'below';
       for (const candidate of onlyNamed ? [first] : [first, second])
         if (isFree(i, withDot(i, boxAt(i, candidate)))) {
           place = candidate;
           break;
         }
+      if (place && lines) {
+        const crossing = (candidate: NamePlace, limit?: number) => {
+          const { other, own } = linesIn(i, boxAt(i, candidate), limit);
+          return other + own;
+        };
+        let fewest = crossing(place);
+        for (const candidate of PLACES[first]) {
+          if (!fewest) break;
+          if (candidate === place) continue;
+          const through = crossing(candidate, fewest);
+          if (through < fewest && isFree(i, withDot(i, boxAt(i, candidate)))) {
+            fewest = through;
+            place = candidate;
+          }
+        }
+      }
     }
     if (!place) continue;
     names.set(item.key, place);
@@ -833,8 +1076,8 @@ export function placeMapLabels(
   return { names, plated, under, over };
 }
 
-/** The places a forced name tries, by the side the layout gave it room on. */
-const FORCED_PLACES: Record<'below' | 'above', NamePlace[]> = {
+/** The places beside a dot a name tries, by the side the layout gave it room on. */
+const PLACES: Record<'below' | 'above', NamePlace[]> = {
   below: [
     'below',
     'above',
@@ -865,17 +1108,27 @@ function segmentMeetsBox(
   y1: number,
   box: Box,
 ): boolean {
+  if (
+    (x0 < box.left && x1 < box.left) ||
+    (x0 > box.right && x1 > box.right) ||
+    (y0 < box.top && y1 < box.top) ||
+    (y0 > box.bottom && y1 > box.bottom)
+  )
+    return false;
   let from = 0;
   let to = 1;
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const edges = [
-    [-dx, x0 - box.left],
-    [dx, box.right - x0],
-    [-dy, y0 - box.top],
-    [dy, box.bottom - y0],
-  ];
-  for (const [p, q] of edges) {
+  for (let side = 0; side < 4; side++) {
+    const p = side === 0 ? -dx : side === 1 ? dx : side === 2 ? -dy : dy;
+    const q =
+      side === 0
+        ? x0 - box.left
+        : side === 1
+          ? box.right - x0
+          : side === 2
+            ? y0 - box.top
+            : box.bottom - y0;
     if (p === 0) {
       if (q < 0) return false;
       continue;
@@ -922,26 +1175,14 @@ export function compactNamesOverlap(
   const { fit } = plan;
   const originX = (width - layout.width * fit) / 2;
   const originY = (drawingHeight - layout.height * fit) / 2;
-  const offset = Math.max(35 * fit, 18);
   const boxes = nodes.map((node) => {
     const point = layout.positions.get(node.key)!;
-    const label = plan.labels.get(node.key)!;
-    const x = originX + point.x * fit + label.shift;
-    const y = originY + point.y * fit + offset;
-    const half =
-      (Math.max(...label.lines.map(textWidthEm)) *
-        COMPACT_LABEL_PX *
-        MAP_FONT_NARROWER) /
-      2;
-    return {
-      left: x - half,
-      right: x + half,
-      top: y - LABEL_ASCENT * COMPACT_LABEL_PX,
-      bottom:
-        y +
-        LABEL_DESCENT * COMPACT_LABEL_PX +
-        (label.lines.length - 1) * LABEL_LINE_HEIGHT,
-    };
+    return compactLabelBox(
+      originX + point.x * fit,
+      originY + point.y * fit,
+      plan.labels.get(node.key)!,
+      fit,
+    );
   });
   for (let i = 0; i < boxes.length; i++)
     for (let j = i + 1; j < boxes.length; j++) {
