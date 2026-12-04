@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import {
   access,
-  copyFile,
   mkdir,
   readFile,
   rm,
@@ -55,9 +54,6 @@ await writeFile(
   new URL("wiki-manifest.json", publicDir),
   JSON.stringify(parts.manifest),
 );
-// Still served for readers that have not moved to the split files (the blog
-// before 2026-12 and the publishing tool's site check). Remove once nothing reads it.
-await copyFile(snapshotFile, new URL("wiki.json", publicDir));
 console.log(
   "Published snapshot split: " +
     index.documents.length +
