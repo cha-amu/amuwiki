@@ -1115,7 +1115,7 @@ function fitToFrame(
       const x = item.x * fit;
       const y = item.y * fit;
       const place = visible.get(item.key);
-      const name = place ? mapNameBox(item.shape, place, fit) : null;
+      const name = place ? mapNameBox(item.shape, place) : null;
       const dot = item.shape.radius;
       box.left = Math.min(box.left, x + Math.min(-dot, name?.left ?? 0) * fit);
       box.right = Math.max(box.right, x + Math.max(dot, name?.right ?? 0) * fit);

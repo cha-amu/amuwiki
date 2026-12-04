@@ -241,7 +241,7 @@ describe('the first view of the large map', () => {
       const x = plan.origin.x + item.x * plan.fit;
       const y = plan.origin.y + item.y * plan.fit;
       const place = named.get(item.key);
-      const name = place ? mapNameBox(item.shape, place, plan.fit) : undefined;
+      const name = place ? mapNameBox(item.shape, place) : undefined;
       const dot = item.shape.radius;
       return {
         key: item.key,

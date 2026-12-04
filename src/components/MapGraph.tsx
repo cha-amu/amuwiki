@@ -676,7 +676,7 @@ export function MapGraph({
         node.key === current,
         scale,
       );
-      const at = mapNameAnchor(shape, place, scale);
+      const at = mapNameAnchor(shape, place);
       const x = Math.round((point.x + at.x) * scale * 100) / 100;
       const y = Math.round((point.y + at.y) * scale * 100) / 100;
       element.setAttribute('transform', 'translate(' + x + ' ' + y + ')');
