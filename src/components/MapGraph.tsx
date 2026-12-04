@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -26,12 +27,14 @@ import { graphMessages } from '../domain/i18n';
 import type { Language } from '../domain/i18n';
 import type { NamePlace } from '../domain/labels';
 import {
-  MAP_FOCUS_LABEL_FONT,
   MAP_LABEL_FONT,
   MAP_MIN_LABEL_PX,
   mapDotScale,
   mapLabelLines,
+  mapNameAnchor,
+  mapNameStep,
   mapNodeRadius,
+  mapNodeShape,
 } from '../domain/labels';
 import { connectionCounts, mapView, planMap } from '../domain/mapLayout';
 import { documentUrl, rebaseBlogUrl } from '../domain/navigation';
@@ -55,9 +58,13 @@ type Drag = {
   moved: boolean;
 };
 type Pinch = { distance: number; x: number; y: number };
+/** The link around a name: an SVG <a>, which JSX types as the HTML one. */
+type NameElement = SVGAElement | HTMLAnchorElement;
 
 /** Room the controls take at the top and bottom of the frame, in pixels. */
 const FRAME = { top: 60, bottom: 56, side: 12 };
+/** How far a name's plate reaches beyond its letters, on screen. */
+const PLATE_PAD = 2;
 const SMALL_FRAME = { top: 8, bottom: 44, side: 8 };
 /** How far from the current item the first view reaches, in links. */
 const NEAR_LINKS = 2;
@@ -104,6 +111,8 @@ export function MapGraph({
   const [moved, setMoved] = useState<ReadonlyMap<string, Position>>(new Map());
   const [hovered, setHovered] = useState<string>();
   const [focused, setFocused] = useState<string>();
+  // Whether the focused item was reached with the keyboard (:focus-visible).
+  const [ringed, setRinged] = useState(false);
   const [reveal, setReveal] = useState<string>();
   const [toFocus, setToFocus] = useState<string>();
   const drag = useRef<Drag | null>(null);
@@ -179,7 +188,6 @@ export function MapGraph({
   const view = useMemo(
     () =>
       mapView(
-        shown,
         positions,
         plan,
         scale,
@@ -187,19 +195,92 @@ export function MapGraph({
         active ? new Set([active]) : undefined,
         beside,
       ),
-    [shown, positions, plan, scale, current, active, beside],
+    [positions, plan, scale, current, active, beside],
   );
   const visible = view.named;
   // In a view too far to tell the dots apart only the named items are drawn.
   const drawn = view.drawn;
-  const drawnNodes = useMemo(
-    () =>
-      drawn ? shown.nodes.filter((node) => drawn.has(node.key)) : shown.nodes,
-    [shown, drawn],
-  );
+  // The same items as in the last frame are the same list: layers that only
+  // depend on which items are drawn then have nothing to do while zooming.
+  const lastDrawn = useRef<readonly GraphNode[]>(shown.nodes);
+  const drawnNodes = useMemo(() => {
+    const next = drawn
+      ? shown.nodes.filter((node) => drawn.has(node.key))
+      : shown.nodes;
+    const last = lastDrawn.current;
+    if (
+      next.length === last.length &&
+      next.every((node, i) => node === last[i])
+    )
+      return last;
+    lastDrawn.current = next;
+    return next;
+  }, [shown, drawn]);
   // Lines between the few items of such a view would say that the others are
   // not linked, so it draws none but those of the item pointed at.
-  const drawnEdges = useMemo(() => (drawn ? [] : shown.edges), [shown, drawn]);
+  const crowded = !!drawn;
+  const drawnEdges = useMemo(
+    () => (crowded ? [] : shown.edges),
+    [shown, crowded],
+  );
+  // Names of the current or pointed-at item that found no clear place around
+  // their dot: they are drawn on a plate (see placeMapLabels).
+  const lastPlated = useRef<ReadonlySet<string>>(new Set());
+  const plated = useMemo(() => {
+    const last = lastPlated.current;
+    if (
+      view.plated.size === last.size &&
+      [...view.plated.keys()].every((key) => last.has(key))
+    )
+      return last;
+    lastPlated.current = new Set(view.plated.keys());
+    return lastPlated.current;
+  }, [view]);
+  // The dots under those names recede behind them.
+  const lastUnder = useRef<ReadonlySet<string>>(new Set());
+  const under = useMemo(() => {
+    const last = lastUnder.current;
+    if (
+      view.under.size === last.size &&
+      [...view.under].every((key) => last.has(key))
+    )
+      return last;
+    lastUnder.current = view.under;
+    return view.under;
+  }, [view]);
+  // Names are only drawn in and around the frame: far fewer than the map has
+  // once the reader has zoomed in. The window reaches an eighth to a quarter
+  // of the frame beyond it and moves in steps of an eighth, so panning
+  // redraws the names only now and then.
+  const stepX = size.width / 8;
+  const stepY = size.height / 8;
+  const windowX = Math.floor(camera.x / stepX);
+  const windowY = Math.floor(camera.y / stepY);
+  const namedNodes = useMemo(() => {
+    const left = (-(windowX + 2) * stepX) / camera.zoom;
+    const right = (size.width - (windowX - 1) * stepX) / camera.zoom;
+    const top = (-(windowY + 2) * stepY) / camera.zoom;
+    const bottom = (size.height - (windowY - 1) * stepY) / camera.zoom;
+    return drawnNodes.filter((node) => {
+      if (!visible.has(node.key)) return false;
+      const point = positions.get(node.key)!;
+      const x = origin.x + point.x * fit;
+      const y = origin.y + point.y * fit;
+      return x > left && x < right && y > top && y < bottom;
+    });
+  }, [
+    drawnNodes,
+    visible,
+    positions,
+    origin,
+    fit,
+    camera.zoom,
+    windowX,
+    windowY,
+    stepX,
+    stepY,
+    size,
+  ]);
   // Half the distance to the nearest item: hit areas never reach past it, so
   // a press always lands on the nearest dot however close the dots are.
   const reach = useMemo(() => {
@@ -495,8 +576,9 @@ export function MapGraph({
     (key: string) => setHovered((value) => (value === key ? undefined : value)),
     [],
   );
-  const focusNode = useCallback((key: string) => {
+  const focusNode = useCallback((key: string, element: Element) => {
     setFocused(key);
+    setRinged(element.matches(':focus-visible'));
     // An item reached with Tab is brought into view when it lies outside it.
     const now = cameraNow.current;
     const point = now.positions.get(key);
@@ -524,27 +606,95 @@ export function MapGraph({
 
   const missingFocus = !!focus && !hasFocus;
   const dotScale = mapDotScale(scale);
+  // Sizes that follow the zoom are variables on the one layer that uses them,
+  // and only where a size is not simply drawn in drawing units: a zoom step
+  // restyles the dots of a far view and the names in the frame, nothing else.
   const far = dotScale > 1;
-  // Sizes that follow the zoom, as variables on the layer that uses them: a
-  // zoom step restyles that layer only, and never the lines of a far view.
-  const lineStyle = {
-    '--edge': Math.max(1.4 * scale, 0.7),
-    '--edge-lit': Math.max(2 * scale, 1.3),
+  // Outlines of dots: 1.7 units (2.2 for the current and the lit ones), and
+  // never thinner on screen than 0.6px (1px).
+  const outline = Math.max(1.7 * dotScale, 0.6 / scale);
+  const outlineLit = Math.max(2.2 * dotScale, 1 / scale);
+  // A hit area is at least 28px wide on screen and less than twice that. Its
+  // size changes in steps of two, so zooming only now and then restyles every
+  // hit area (a step costs about 5ms on a laptop, three steps from the first
+  // view to the closest).
+  const hitStyle = {
+    '--hit': 24 * 2 ** Math.ceil(Math.log2(Math.max(1, 14 / scale / 24))),
   } as CSSProperties;
-  const dotStyle = {
-    '--dot': dotScale,
-    '--ring': Math.max(1.7, 0.6 / (scale * dotScale)),
-    '--ring-focus': Math.max(2.2, 1 / (scale * dotScale)),
-    '--hit': Math.max(24, 14 / scale),
-    '--focus-ring': Math.max(6, 4 / scale),
-  } as CSSProperties;
-  const nameStyle = {
-    '--dot': dotScale,
-    '--font': Math.max(MAP_LABEL_FONT, MAP_MIN_LABEL_PX / scale),
-    '--font-focus': Math.max(MAP_FOCUS_LABEL_FONT, MAP_MIN_LABEL_PX / scale),
-    '--gap': 3 / scale,
-    '--halo': Math.max(5, 3.5 / scale),
-  } as CSSProperties;
+  // Names are placed in screen pixels, outside the scaled drawing: a browser
+  // lays text out again whenever the scale around it changes, and in a far
+  // view, where names keep their size, there is then nothing to lay out. Each
+  // name is moved to its place directly, which restyles that one element;
+  // a size passed down through the layer would restyle every name and line.
+  const nameFont = Math.max(MAP_LABEL_FONT * scale, MAP_MIN_LABEL_PX);
+  const nameHalo = Math.max(5 * scale, 3.5);
+  const nameElements = useRef(new Map<string, NameElement>());
+  const registerName = useCallback((key: string, element: NameElement | null) => {
+    if (element) nameElements.current.set(key, element);
+    else nameElements.current.delete(key);
+  }, []);
+  // A plate is measured on its name as drawn, so once more when the map's
+  // font has come.
+  const [fontsReady, setFontsReady] = useState(false);
+  useEffect(() => {
+    let live = true;
+    document.fonts?.ready.then(() => {
+      if (live) setFontsReady(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  const nudged = view.nudged;
+  useLayoutEffect(() => {
+    for (const node of namedNodes) {
+      const element = nameElements.current.get(node.key);
+      const place = visible.get(node.key);
+      if (!element || !place) continue;
+      const point = positions.get(node.key)!;
+      const shape = mapNodeShape(
+        node.title,
+        degrees.get(node.key) ?? 0,
+        node.key === current,
+        scale,
+      );
+      const at = mapNameAnchor(shape, place, scale);
+      // A forced name may stand a few pixels farther off (see placeMapLabels).
+      const extra = nudged.get(node.key) ?? 0;
+      const step = mapNameStep(place);
+      element.setAttribute(
+        'transform',
+        'translate(' +
+          Math.round(((point.x + at.x) * scale + step.x * extra) * 100) / 100 +
+          ' ' +
+          Math.round(((point.y + at.y) * scale + step.y * extra) * 100) / 100 +
+          ')',
+      );
+      if (node.key === current)
+        element.style.fontSize = shape.font * scale + 'px';
+      const plate = element.firstElementChild;
+      if (plate?.tagName === 'rect') {
+        const text = plate.nextElementSibling as SVGTextElement;
+        const box = text.getBBox();
+        plate.setAttribute('x', String(box.x - PLATE_PAD));
+        plate.setAttribute('y', String(box.y - PLATE_PAD));
+        plate.setAttribute('width', String(box.width + 2 * PLATE_PAD));
+        plate.setAttribute('height', String(box.height + 2 * PLATE_PAD));
+      }
+    }
+  }, [
+    namedNodes,
+    visible,
+    plated,
+    nudged,
+    positions,
+    degrees,
+    current,
+    scale,
+    fontsReady,
+  ]);
+  const ringAt =
+    ringed && focused && index.has(focused) ? positions.get(focused) : undefined;
   const lit = active ?? current;
   const litEdges = useMemo(
     () =>
@@ -567,6 +717,45 @@ export function MapGraph({
       ),
     [shown, degrees, current],
   );
+  // Dots of one size are one path: a zoom step then changes the width of a few
+  // paths instead of restyling every dot. The current item and the ones lit
+  // while pointing are drawn one by one above them, as are posts and assets,
+  // whose boxes a path cannot draw.
+  const dots = useMemo(() => {
+    const bySize = new Map<number, string[]>();
+    const boxes: GraphNode[] = [];
+    const single: GraphNode[] = [];
+    const faded: GraphNode[] = [];
+    const place = (value: number) => Math.round(value * 100) / 100;
+    for (const node of drawnNodes) {
+      const lit = node.key === active || !!beside?.has(node.key);
+      if (node.key === current || lit) single.push(node);
+      if (node.key === current) continue;
+      if (under.has(node.key) && !lit) {
+        faded.push(node);
+        continue;
+      }
+      if (isResource(node)) {
+        boxes.push(node);
+        continue;
+      }
+      const point = positions.get(node.key)!;
+      const radius = radii.get(node.key)!;
+      // A subpath without length is drawn as a dot as wide as its round stroke.
+      const dot = 'M' + place(point.x) + ' ' + place(point.y) + 'h0';
+      const list = bySize.get(radius);
+      if (list) list.push(dot);
+      else bySize.set(radius, [dot]);
+    }
+    return {
+      sizes: [...bySize]
+        .sort((a, b) => a[0] - b[0])
+        .map(([radius, list]) => ({ radius, d: list.join('') })),
+      boxes,
+      single,
+      faded,
+    };
+  }, [drawnNodes, positions, radii, current, active, beside, under]);
 
   return (
     <div
@@ -644,31 +833,51 @@ export function MapGraph({
                 </marker>
               ))}
             </defs>
-            <g
-              data-camera="true"
-              className={far ? 'is-far' : undefined}
-              transform={transform}
-            >
-              <g className="graph-lines" style={lineStyle}>
-                <Edges
-                  edges={drawnEdges}
-                  positions={positions}
-                  radii={radii}
-                  marker={instanceId + '-arrow'}
-                />
-                <Edges
-                  edges={litEdges}
-                  positions={positions}
-                  radii={radii}
-                  marker={instanceId + '-arrow-lit'}
-                  lit
-                />
+            <g data-camera="true" transform={transform}>
+              {/* Lines are 1.4 units wide (2 when lit) and never thinner on
+                  screen than 0.7px (1.3px). The width is set on the layer:
+                  all plain lines of a layer are one path. */}
+              <g
+                className={'graph-lines' + (far ? ' is-far' : '')}
+                aria-hidden="true"
+              >
+                <g
+                  className="graph-edges"
+                  strokeWidth={Math.max(1.4, 0.7 / scale)}
+                >
+                  <Edges
+                    edges={drawnEdges}
+                    positions={positions}
+                    radii={radii}
+                    marker={instanceId + '-arrow'}
+                  />
+                </g>
+                <g
+                  className="graph-edges graph-edges--lit"
+                  strokeWidth={Math.max(2, 1.3 / scale)}
+                >
+                  <Edges
+                    edges={litEdges}
+                    positions={positions}
+                    radii={radii}
+                    marker={instanceId + '-arrow-lit'}
+                  />
+                </g>
               </g>
-              <g className="graph-nodes" style={dotStyle}>
-                <Dots
+              {/* The links: what is pressed, focused and read out. Their dots
+                  are drawn above them, and let the pointer through. */}
+              <g className="graph-nodes" style={hitStyle}>
+                {ringAt && (
+                  <circle
+                    className="graph-focus-ring"
+                    cx={ringAt.x}
+                    cy={ringAt.y}
+                    r={radii.get(focused!)! * dotScale + Math.max(6, 4 / scale)}
+                  />
+                )}
+                <Anchors
                   nodes={drawnNodes}
                   positions={positions}
-                  radii={radii}
                   reach={reach}
                   current={current}
                   active={active}
@@ -681,20 +890,83 @@ export function MapGraph({
                   onBlur={blurNode}
                 />
               </g>
-              <g className="graph-names" aria-hidden="true" style={nameStyle}>
-                <Names
-                  nodes={drawnNodes}
-                  positions={positions}
-                  radii={radii}
-                  visible={visible}
-                  current={current}
-                  active={active}
-                  beside={beside}
-                  embed={embed}
-                  onEnter={enter}
-                  onLeave={leave}
-                />
+              <g className="graph-shapes" aria-hidden="true">
+                <g className="graph-dots">
+                  {dots.sizes.map(({ radius, d }) => (
+                    <path
+                      key={radius}
+                      className="graph-dot-rim"
+                      data-dot={radius}
+                      d={d}
+                      strokeWidth={2 * radius * dotScale + outline}
+                    />
+                  ))}
+                  {dots.sizes.map(({ radius, d }) => (
+                    <path
+                      key={radius}
+                      className="graph-dot-face"
+                      d={d}
+                      strokeWidth={Math.max(0, 2 * radius * dotScale - outline)}
+                    />
+                  ))}
+                  {dots.boxes.map((node) => (
+                    <Shape
+                      key={node.key}
+                      node={node}
+                      at={positions.get(node.key)!}
+                      radius={radii.get(node.key)! * dotScale}
+                      outline={outline}
+                    />
+                  ))}
+                  {dots.faded.map((node) => (
+                    <Shape
+                      key={node.key}
+                      node={node}
+                      at={positions.get(node.key)!}
+                      radius={radii.get(node.key)! * dotScale}
+                      outline={outline}
+                      under
+                    />
+                  ))}
+                </g>
+                {dots.single.map((node) => (
+                  <Shape
+                    key={node.key}
+                    node={node}
+                    at={positions.get(node.key)!}
+                    radius={radii.get(node.key)! * dotScale}
+                    outline={outlineLit}
+                    isFocus={node.key === current}
+                    lit={node.key === active || !!beside?.has(node.key)}
+                  />
+                ))}
               </g>
+            </g>
+            <g
+              className="graph-names"
+              aria-hidden="true"
+              transform={
+                'translate(' +
+                (camera.x + origin.x * camera.zoom) +
+                ' ' +
+                (camera.y + origin.y * camera.zoom) +
+                ')'
+              }
+              fontSize={nameFont}
+              strokeWidth={nameHalo}
+            >
+              <Names
+                nodes={namedNodes}
+                visible={visible}
+                plated={plated}
+                current={current}
+                active={active}
+                beside={beside}
+                embed={embed}
+                register={registerName}
+                onEnter={enter}
+                onLeave={leave}
+              />
             </g>
           </svg>
           {!compact && (
@@ -758,68 +1030,76 @@ export function MapGraph({
   );
 }
 
-/** Lines never change while the reader pans or zooms: sizes come from CSS. */
+/**
+ * The lines of one layer. Lines without an arrowhead are one path, however
+ * many they are; panning and zooming leave the layer as it is.
+ */
 const Edges = memo(function Edges({
   edges,
   positions,
   radii,
   marker,
-  lit = false,
 }: {
   edges: readonly GraphEdge[];
   positions: ReadonlyMap<string, Position>;
   radii: ReadonlyMap<string, number>;
   marker: string;
-  lit?: boolean;
 }) {
+  const place = (value: number) => Math.round(value * 100) / 100;
+  const plain: string[] = [];
+  const arrows: GraphEdge[] = [];
+  for (const edge of edges) {
+    if (hasArrow(edge)) {
+      arrows.push(edge);
+      continue;
+    }
+    const a = positions.get(edge.source)!;
+    const b = positions.get(edge.target)!;
+    plain.push(
+      'M' + place(a.x) + ' ' + place(a.y) + 'L' + place(b.x) + ' ' + place(b.y),
+    );
+  }
   return (
-    <g
-      className={lit ? 'graph-edges graph-edges--lit' : 'graph-edges'}
-      aria-hidden="true"
-    >
-      {edges.map((edge) => {
+    <>
+      {plain.length > 0 && <path className="graph-links" d={plain.join('')} />}
+      {arrows.map((edge) => {
         const a = positions.get(edge.source)!;
         const b = positions.get(edge.target)!;
-        let { x, y } = b;
-        const arrow = hasArrow(edge);
-        if (arrow) {
-          // The arrowhead stops at the rim of the dot it points to.
-          const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-          const back = Math.min(length / 2, radii.get(edge.target)! + 3);
-          x -= ((b.x - a.x) / length) * back;
-          y -= ((b.y - a.y) / length) * back;
-        }
+        // The arrowhead stops at the rim of the dot it points to.
+        const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        const back = Math.min(length / 2, radii.get(edge.target)! + 3);
         return (
           <line
             key={edge.key}
             x1={a.x}
             y1={a.y}
-            x2={x}
-            y2={y}
-            markerEnd={arrow ? 'url(#' + marker + ')' : undefined}
+            x2={b.x - ((b.x - a.x) / length) * back}
+            y2={b.y - ((b.y - a.y) / length) * back}
+            markerEnd={'url(#' + marker + ')'}
           />
         );
       })}
-    </g>
+    </>
   );
 });
 
 type LayerProps = {
   nodes: readonly GraphNode[];
   positions: ReadonlyMap<string, Position>;
-  radii: ReadonlyMap<string, number>;
   current?: string;
   active?: string;
   beside?: ReadonlySet<string>;
+};
+type LinkProps = {
   embed: boolean;
   onEnter: (key: string) => void;
   onLeave: (key: string) => void;
 };
-/** All dots. Panning and zooming leave this layer as it is. */
-const Dots = memo(function Dots({
+
+/** The link of every item. Panning and zooming leave this layer as it is. */
+const Anchors = memo(function Anchors({
   nodes,
   positions,
-  radii,
   reach,
   current,
   active,
@@ -830,22 +1110,22 @@ const Dots = memo(function Dots({
   onLeave,
   onFocus,
   onBlur,
-}: LayerProps & {
-  reach: ReadonlyMap<string, number>;
-  kinds: Record<GraphNode['kind'], string>;
-  onFocus: (key: string) => void;
-  onBlur: (key: string) => void;
-}) {
+}: LayerProps &
+  LinkProps & {
+    reach: ReadonlyMap<string, number>;
+    kinds: Record<GraphNode['kind'], string>;
+    onFocus: (key: string, element: Element) => void;
+    onBlur: (key: string) => void;
+  }) {
   return nodes.map((node, index) => {
     const point = positions.get(node.key)!;
     return (
-      <Dot
+      <Anchor
         key={node.key}
         node={node}
         index={index}
         x={point.x}
         y={point.y}
-        radius={radii.get(node.key)!}
         reach={reach.get(node.key)!}
         isFocus={node.key === current}
         lit={node.key === active || !!beside?.has(node.key)}
@@ -860,28 +1140,23 @@ const Dots = memo(function Dots({
   });
 });
 
-type DotProps = {
+type AnchorProps = LinkProps & {
   node: GraphNode;
   index: number;
   x: number;
   y: number;
-  radius: number;
   reach: number;
   isFocus: boolean;
   lit: boolean;
-  embed: boolean;
   kind: string;
-  onEnter: (key: string) => void;
-  onLeave: (key: string) => void;
-  onFocus: (key: string) => void;
+  onFocus: (key: string, element: Element) => void;
   onBlur: (key: string) => void;
 };
-const Dot = memo(function Dot({
+const Anchor = memo(function Anchor({
   node,
   index,
   x,
   y,
-  radius,
   reach,
   isFocus,
   lit,
@@ -891,7 +1166,7 @@ const Dot = memo(function Dot({
   onLeave,
   onFocus,
   onBlur,
-}: DotProps) {
+}: AnchorProps) {
   const name = node.title + ' · ' + kind;
   return (
     <a
@@ -908,58 +1183,94 @@ const Dot = memo(function Dot({
       }
       aria-label={name}
       tabIndex={0}
-      style={{ '--r': radius, '--reach': reach } as CSSProperties}
-      onFocus={() => onFocus(node.key)}
+      style={{ '--reach': reach } as CSSProperties}
+      onFocus={(event) => onFocus(node.key, event.currentTarget)}
       onBlur={() => onBlur(node.key)}
       onMouseEnter={() => onEnter(node.key)}
       onMouseLeave={() => onLeave(node.key)}
     >
       <title>{name}</title>
       <circle className="graph-node-hit" r="1" />
-      {isResource(node) ? (
-        <rect
-          className="graph-node-shape"
-          x={-radius}
-          y={-radius}
-          width={2 * radius}
-          height={2 * radius}
-          rx={radius * (node.kind === 'post' ? 0.64 : 0.27)}
-        />
-      ) : (
-        <circle className="graph-node-shape" r={radius} />
-      )}
     </a>
   );
 });
 
-/** The names shown at this zoom, above every dot and line. */
+/**
+ * A dot drawn on its own: the current item, a lit one, a post or an asset,
+ * and one under a plated name, which recedes behind it.
+ */
+const Shape = memo(function Shape({
+  node,
+  at,
+  radius,
+  outline,
+  isFocus = false,
+  lit = false,
+  under = false,
+}: {
+  node: GraphNode;
+  at: Position;
+  /** As drawn, in drawing units. */
+  radius: number;
+  outline: number;
+  isFocus?: boolean;
+  lit?: boolean;
+  under?: boolean;
+}) {
+  const shared = {
+    className:
+      'graph-node-shape' +
+      (isFocus ? ' is-focus' : '') +
+      (lit ? ' is-lit' : '') +
+      (under ? ' is-under' : ''),
+    'data-shape-of': node.key,
+    style: { strokeWidth: outline },
+  };
+  return isResource(node) ? (
+    <rect
+      {...shared}
+      x={at.x - radius}
+      y={at.y - radius}
+      width={2 * radius}
+      height={2 * radius}
+      rx={radius * (node.kind === 'post' ? 0.64 : 0.27)}
+    />
+  ) : (
+    <circle {...shared} cx={at.x} cy={at.y} r={radius} />
+  );
+});
+
+/** The names shown at this zoom in and around the frame, above every dot and line. */
 const Names = memo(function Names({
   nodes,
-  positions,
-  radii,
   visible,
+  plated,
   current,
   active,
   beside,
   embed,
+  register,
   onEnter,
   onLeave,
-}: LayerProps & { visible: ReadonlyMap<string, NamePlace> }) {
+}: Omit<LayerProps, 'positions'> &
+  LinkProps & {
+    visible: ReadonlyMap<string, NamePlace>;
+    plated: ReadonlySet<string>;
+    register: (key: string, element: NameElement | null) => void;
+  }) {
   return nodes.map((node) => {
     const place = visible.get(node.key);
     if (!place) return null;
-    const point = positions.get(node.key)!;
     return (
       <Name
         key={node.key}
         node={node}
-        x={point.x}
-        y={point.y}
-        radius={radii.get(node.key)!}
-        above={place === 'above'}
+        place={place}
+        plated={plated.has(node.key)}
         isFocus={node.key === current}
         lit={node.key === active || !!beside?.has(node.key)}
         embed={embed}
+        register={register}
         onEnter={onEnter}
         onLeave={onLeave}
       />
@@ -967,56 +1278,50 @@ const Names = memo(function Names({
   });
 });
 
-type NameProps = {
-  above: boolean;
+type NameProps = LinkProps & {
   node: GraphNode;
-  x: number;
-  y: number;
-  radius: number;
+  place: NamePlace;
+  plated: boolean;
   isFocus: boolean;
   lit: boolean;
-  embed: boolean;
-  onEnter: (key: string) => void;
-  onLeave: (key: string) => void;
+  register: (key: string, element: NameElement | null) => void;
 };
-/** A name is a second link to its item. */
+/** A name is a second link to its item. The map moves it to its place (see nameElements). */
 const Name = memo(function Name({
   node,
-  x,
-  y,
-  radius,
-  above,
+  place,
+  plated,
   isFocus,
   lit,
   embed,
+  register,
   onEnter,
   onLeave,
 }: NameProps) {
-  const lines = mapLabelLines(node.title);
+  const anchor =
+    place === 'below' || place === 'above'
+      ? 'middle'
+      : place.endsWith('right')
+        ? 'start'
+        : 'end';
   return (
     <a
-      {...{ transform: 'translate(' + x + ' ' + y + ')' }}
+      ref={(element) => register(node.key, element)}
       href={nodeHref(node)}
       target={embed ? '_top' : undefined}
       rel={isResource(node) ? 'noopener noreferrer' : undefined}
       className={
-        'graph-name' +
-        (isFocus ? ' is-focus' : '') +
-        (lit ? ' is-lit' : '')
+        'graph-name' + (isFocus ? ' is-focus' : '') + (lit ? ' is-lit' : '')
       }
       data-name-of={node.key}
+      data-place={place}
       tabIndex={-1}
       onMouseEnter={() => onEnter(node.key)}
       onMouseLeave={() => onLeave(node.key)}
     >
-      <text
-        className={
-          'graph-label' + (isFocus ? ' is-focus' : '') + (above ? ' is-above' : '')
-        }
-        textAnchor="middle"
-        style={{ '--r': radius, '--more-lines': lines.length - 1 } as CSSProperties}
-      >
-        {lines.map((line, i) => (
+      {plated && <rect className="graph-name-plate" rx="4" />}
+      <text className="graph-label" textAnchor={anchor}>
+        {mapLabelLines(node.title).map((line, i) => (
           <tspan x="0" dy={i ? '1.25em' : '0'} key={i}>
             {line}
           </tspan>

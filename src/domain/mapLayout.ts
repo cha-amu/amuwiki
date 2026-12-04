@@ -3,9 +3,10 @@ import {
   MAP_LABEL_FONT,
   MAP_MIN_LABEL_PX,
   mapDotScale,
+  mapNameBox,
   mapNodeRadius,
   mapNodeShape,
-  visibleMapLabels,
+  placeMapLabels,
 } from './labels';
 import type { MapLabelItem, MapNodeShape, NamePlace } from './labels';
 
@@ -853,7 +854,14 @@ export interface MapPlan {
   /** Node keys, most important first: the order names are given room in. */
   order: string[];
   degrees: ReadonlyMap<string, number>;
+  /** Each item's title, and the items it links to. */
+  titles: ReadonlyMap<string, string>;
+  neighbors: ReadonlyMap<string, readonly string[]>;
 }
+type Labelling = Pick<
+  MapPlan,
+  'order' | 'degrees' | 'layout' | 'titles' | 'neighbors'
+>;
 
 /** The first view is never drawn larger than this, however few the items. */
 export const MAP_MAX_FIT = 1.1;
@@ -890,28 +898,28 @@ export function mapLabelOrder(
 
 /** The names to weigh at a scale, in importance order. */
 export function mapLabelItems(
-  graph: WikiGraph,
   positions: ReadonlyMap<string, Position>,
-  plan: Pick<MapPlan, 'order' | 'degrees' | 'layout'>,
+  plan: Labelling,
   scale: number,
   focus?: string,
   forced?: ReadonlySet<string>,
 ): MapLabelItem[] {
-  const titles = new Map(graph.nodes.map((node) => [node.key, node.title]));
   return plan.order.map((key) => {
     const point = positions.get(key)!;
+    const isForced = key === focus || !!forced?.has(key);
     return {
       key,
       x: point.x,
       y: point.y,
       shape: mapNodeShape(
-        titles.get(key)!,
+        plan.titles.get(key)!,
         plan.degrees.get(key) ?? 0,
         key === focus,
         scale,
       ),
-      forced: key === focus || forced?.has(key),
+      forced: isForced,
       above: plan.layout.above.has(key),
+      links: isForced ? plan.neighbors.get(key) : undefined,
     };
   });
 }
@@ -927,10 +935,38 @@ export function mapIsCrowded(scale: number): boolean {
 }
 
 export interface MapView {
-  /** The items whose names are shown, and the side of the dot each is on. */
+  /** The items whose names are shown, and where each name sits beside its dot. */
   named: Map<string, NamePlace>;
   /** The items drawn at all, when the view is too far to draw every one. */
   drawn: ReadonlyMap<string, unknown> | null;
+  /** Forced names drawn on a plate, having found no clear place (see placeMapLabels). */
+  plated: ReadonlyMap<string, number>;
+  /** Dots under those names, drawn receding behind them. */
+  under: ReadonlySet<string>;
+  /** Forced names standing farther off their dot, in pixels on screen. */
+  nudged: ReadonlyMap<string, number>;
+}
+
+const linesOf = new WeakMap<ReadonlyMap<string, Position>, Float64Array>();
+/** Every link as a line between its dots, four coordinates a line. */
+function mapLines(
+  positions: ReadonlyMap<string, Position>,
+  plan: Pick<MapPlan, 'neighbors'>,
+): Float64Array {
+  let lines = linesOf.get(positions);
+  if (lines) return lines;
+  const values: number[] = [];
+  for (const [key, list] of plan.neighbors) {
+    const a = positions.get(key);
+    if (!a) continue;
+    for (const other of list) {
+      const b = other > key ? positions.get(other) : undefined;
+      if (b) values.push(a.x, a.y, b.x, b.y);
+    }
+  }
+  lines = Float64Array.from(values);
+  linesOf.set(positions, lines);
+  return lines;
 }
 
 /**
@@ -940,21 +976,28 @@ export interface MapView {
  * cities until the reader zooms in.
  */
 export function mapView(
-  graph: WikiGraph,
   positions: ReadonlyMap<string, Position>,
-  plan: Pick<MapPlan, 'order' | 'degrees' | 'layout'>,
+  plan: Labelling,
   scale: number,
   focus?: string,
   forced?: ReadonlySet<string>,
   first?: ReadonlySet<string>,
 ): MapView {
-  const items = mapLabelItems(graph, positions, plan, scale, focus, forced);
+  const items = mapLabelItems(positions, plan, scale, focus, forced);
   // Names beside the item being pointed at come before the rest.
   if (first)
     items.sort((a, b) => Number(first.has(b.key)) - Number(first.has(a.key)));
   const crowded = mapIsCrowded(scale);
-  const named = visibleMapLabels(items, scale, crowded);
-  return { named, drawn: crowded ? named : null };
+  // A far view draws no lines but those of the item pointed at.
+  const hasForced = !!focus || !!forced?.size;
+  const lines = !crowded && hasForced ? mapLines(positions, plan) : undefined;
+  const { names, plated, under, nudged } = placeMapLabels(
+    items,
+    scale,
+    crowded,
+    lines,
+  );
+  return { named: names, drawn: crowded ? names : null, plated, under, nudged };
 }
 
 /**
@@ -975,16 +1018,27 @@ export function planMap(
   };
   // An eighth step keeps a small resize from rearranging the map.
   const aspect = Math.max(0.25, Math.round((usable.width / usable.height) * 8) / 8);
+  const titles = new Map(graph.nodes.map((node) => [node.key, node.title]));
+  const neighbors = new Map<string, string[]>();
+  const link = (from: string, to: string) => {
+    const list = neighbors.get(from);
+    if (!list) neighbors.set(from, [to]);
+    else if (!list.includes(to)) list.push(to);
+  };
+  for (const edge of graph.edges) {
+    if (!titles.has(edge.source) || !titles.has(edge.target)) continue;
+    link(edge.source, edge.target);
+    link(edge.target, edge.source);
+  }
   const view = (layout: MapLayout) => {
-    const order = mapLabelOrder(graph, layout, degrees, focus);
-    const first = fitToFrame(
-      graph,
-      { order, degrees, layout },
-      frame,
-      usable,
-      focus,
-    );
-    return { layout, order, degrees, ...first };
+    const labelling = {
+      layout,
+      order: mapLabelOrder(graph, layout, degrees, focus),
+      degrees,
+      titles,
+      neighbors,
+    };
+    return { ...labelling, ...fitToFrame(labelling, frame, usable, focus) };
   };
   const plain = view(layoutMap(graph, { focus, aspect, degrees }));
   if (
@@ -1005,14 +1059,13 @@ export function planMap(
 }
 
 function fitToFrame(
-  graph: WikiGraph,
-  plan: Pick<MapPlan, 'order' | 'degrees' | 'layout'>,
+  plan: Labelling,
   frame: MapFrame,
   usable: { width: number; height: number },
   focus?: string,
 ): { fit: number; origin: Position; named: number } {
   const { layout } = plan;
-  if (!graph.nodes.length) return { fit: 1, origin: { x: 0, y: 0 }, named: 0 };
+  if (!plan.order.length) return { fit: 1, origin: { x: 0, y: 0 }, named: 0 };
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -1033,25 +1086,22 @@ function fitToFrame(
   // Names keep their size on screen, so each round measures what dots and
   // shown names overhang the outermost centres by, and refits around that.
   for (let round = 0; round < 6; round++) {
-    const items = mapLabelItems(graph, layout.positions, plan, fit, focus);
-    const visible = mapView(graph, layout.positions, plan, fit, focus).named;
+    const items = mapLabelItems(layout.positions, plan, fit, focus);
+    const visible = mapView(layout.positions, plan, fit, focus).named;
     named = visible.size;
     box = { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
     for (const item of items) {
       const x = item.x * fit;
       const y = item.y * fit;
       const place = visible.get(item.key);
-      const half =
-        Math.max(item.shape.radius, place ? item.shape.halfWidth : 0) * fit;
-      box.left = Math.min(box.left, x - half);
-      box.right = Math.max(box.right, x + half);
-      box.top = Math.min(
-        box.top,
-        y - (place === 'above' ? item.shape.bottom : item.shape.radius) * fit,
-      );
+      const name = place ? mapNameBox(item.shape, place, fit) : null;
+      const dot = item.shape.radius;
+      box.left = Math.min(box.left, x + Math.min(-dot, name?.left ?? 0) * fit);
+      box.right = Math.max(box.right, x + Math.max(dot, name?.right ?? 0) * fit);
+      box.top = Math.min(box.top, y + Math.min(-dot, name?.top ?? 0) * fit);
       box.bottom = Math.max(
         box.bottom,
-        y + (place === 'below' ? item.shape.bottom : item.shape.radius) * fit,
+        y + Math.max(dot, name?.bottom ?? 0) * fit,
       );
     }
     if (

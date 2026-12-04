@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { selectNeighborhood } from '../src/domain/graph';
 import type { WikiGraph } from '../src/domain/graph';
-import { mapNodeShape, visibleMapLabels } from '../src/domain/labels';
+import { mapNameBox, mapNodeShape, visibleMapLabels } from '../src/domain/labels';
 import {
   connectionCounts,
   layoutMap,
   MAP_UNCONNECTED_GAP,
   mapLabelItems,
+  mapView,
   packRects,
   planMap,
 } from '../src/domain/mapLayout';
@@ -233,19 +234,25 @@ describe('the first view of the large map', () => {
       hub.edges.push(edge('n' + i, 'n' + i + '-' + j));
     }
   }
-  const screenBoxes = (graph: WikiGraph, plan: ReturnType<typeof planMap>, focus?: string) =>
-    mapLabelItems(graph, plan.layout.positions, plan, plan.fit, focus).map((item) => {
+  /** Each item's dot and shown name on screen in the first view. */
+  const screenBoxes = (plan: ReturnType<typeof planMap>, focus?: string) => {
+    const named = mapView(plan.layout.positions, plan, plan.fit, focus).named;
+    return mapLabelItems(plan.layout.positions, plan, plan.fit, focus).map((item) => {
       const x = plan.origin.x + item.x * plan.fit;
       const y = plan.origin.y + item.y * plan.fit;
+      const place = named.get(item.key);
+      const name = place ? mapNameBox(item.shape, place, plan.fit) : undefined;
+      const dot = item.shape.radius;
       return {
         key: item.key,
-        left: x - Math.max(item.shape.halfWidth, item.shape.radius) * plan.fit,
-        right: x + Math.max(item.shape.halfWidth, item.shape.radius) * plan.fit,
-        top: y - item.shape.radius * plan.fit,
-        bottom: y + item.shape.bottom * plan.fit,
+        left: x + Math.min(-dot, name?.left ?? 0) * plan.fit,
+        right: x + Math.max(dot, name?.right ?? 0) * plan.fit,
+        top: y + Math.min(-dot, name?.top ?? 0) * plan.fit,
+        bottom: y + Math.max(dot, name?.bottom ?? 0) * plan.fit,
         font: item.shape.font * plan.fit,
       };
     });
+  };
 
   for (const [name, frame] of Object.entries(frames))
     it('shows every name around a document, inside the ' + name + ' frame and readable', () => {
@@ -253,7 +260,7 @@ describe('the first view of the large map', () => {
       expect(near.nodes).toHaveLength(25);
       const plan = planMap(near, frame, 'doc:hub');
       expect(plan.named).toBe(25);
-      for (const box of screenBoxes(near, plan, 'doc:hub')) {
+      for (const box of screenBoxes(plan, 'doc:hub')) {
         expect(box.font).toBeGreaterThanOrEqual(10.99);
         expect(box.left).toBeGreaterThanOrEqual(frame.side - 0.5);
         expect(box.right).toBeLessThanOrEqual(frame.width - frame.side + 0.5);
@@ -278,7 +285,7 @@ describe('the first view of the large map', () => {
       // Zooming in brings out more names, until every one is shown.
       const count = (scale: number) =>
         visibleMapLabels(
-          mapLabelItems(graph, plan.layout.positions, plan, scale),
+          mapLabelItems(plan.layout.positions, plan, scale),
           scale,
         ).size;
       expect(count(plan.fit * 3)).toBeGreaterThan(plan.named);

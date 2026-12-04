@@ -236,6 +236,7 @@ export const mapDotScale = (scale: number) =>
         Math.sqrt(MAP_DOT_FULL_SCALE / scale),
         MAP_DOT_SMALLEST / scale,
       );
+/** Clear space between a dot and its name, on screen. */
 const MAP_LABEL_GAP_PX = 3;
 const LABEL_ASCENT = 0.85;
 const LABEL_DESCENT = 0.3;
@@ -366,10 +367,102 @@ export type MapLabelItem = {
   x: number;
   y: number;
   shape: MapNodeShape;
-  /** Shown whatever it covers: the current item and the one being pointed at. */
+  /**
+   * Always shown, where least is in its way: the current item, the one pointed
+   * at and the one found.
+   */
   forced?: boolean;
   /** The layout gave the name room above its dot, clear of the item's links. */
   above?: boolean;
+  /** The items a forced item links to: its name keeps off their dots. */
+  links?: readonly string[];
+};
+
+/** Where a name sits beside its dot. */
+export type NamePlace =
+  | 'below'
+  | 'above'
+  | 'right'
+  | 'left'
+  | 'below-right'
+  | 'below-left'
+  | 'above-right'
+  | 'above-left';
+type Box = { left: number; right: number; top: number; bottom: number };
+/** A diagonal name starts where a corner of its box meets the dot's rim at 45°. */
+const DIAGONAL = Math.SQRT1_2;
+
+/**
+ * The box of a name at a place, around its node's centre, in drawing units.
+ * The map puts the text there (see mapNameAnchor).
+ */
+export function mapNameBox(
+  shape: MapNodeShape,
+  place: NamePlace,
+  scale: number,
+): Box {
+  const width = 2 * shape.halfWidth;
+  const height = shape.bottom - shape.top;
+  const reach = shape.radius + MAP_LABEL_GAP_PX / scale;
+  if (place === 'below' || place === 'above') {
+    const box = {
+      left: -shape.halfWidth,
+      right: shape.halfWidth,
+      top: shape.top,
+      bottom: shape.bottom,
+    };
+    return place === 'below'
+      ? box
+      : { ...box, top: -shape.bottom, bottom: -shape.top };
+  }
+  const side = place === 'right' || place === 'left';
+  const near = side ? reach : reach * DIAGONAL;
+  const [left, right] = place.endsWith('right')
+    ? [near, near + width]
+    : [-near - width, -near];
+  const [top, bottom] = side
+    ? [-height / 2, height / 2]
+    : place.startsWith('below')
+      ? [near, near + height]
+      : [-near - height, -near];
+  return { left, right, top, bottom };
+}
+
+/**
+ * Where the text of a name starts, around its node's centre in drawing units:
+ * the first baseline, at the middle of the name below or above its dot and at
+ * its near end beside the dot.
+ */
+export function mapNameAnchor(
+  shape: MapNodeShape,
+  place: NamePlace,
+  scale: number,
+): { x: number; y: number } {
+  const box = mapNameBox(shape, place, scale);
+  return {
+    x:
+      place === 'below' || place === 'above'
+        ? 0
+        : place.endsWith('right')
+          ? box.left
+          : box.right,
+    y: box.top + LABEL_ASCENT * shape.font,
+  };
+}
+
+export type MapNames = {
+  /** The names shown, and where each sits beside its dot. */
+  names: Map<string, NamePlace>;
+  /**
+   * Forced names that found no place clear of dots and lines. Each is drawn
+   * on a plate of the map's paper, which lets what lies under it recede.
+   * The value weighs what lies under it (see placeMapLabels).
+   */
+  plated: Map<string, number>;
+  /** Dots a plated name lies on: they recede behind it with the lines there. */
+  under: Set<string>;
+  /** Forced names standing farther off their dot, by so many pixels on screen. */
+  nudged: Map<string, number>;
 };
 
 /**
@@ -378,157 +471,327 @@ export type MapLabelItem = {
  * nor any other item's dot, on the side of the dot the layout gave it room on
  * or else on the other. Zooming in spreads the items, so more names fit.
  *
- * With `onlyNamed` the items without a name are not drawn at all (see
- * mapView), so only the dots of named items are in the way, and an item is
- * named only if its own dot is clear of the names and dots chosen before it.
+ * A forced name is always shown. It takes the first of eight places around
+ * its dot that is clear of the forced names before it, of every other dot and
+ * of the other items' lines drawn (`lines`, four coordinates a line in
+ * drawing units); where none is, the one with least in the way, on a plate.
+ * The dots of the items it links to are kept clear above all: where each of
+ * the eight places holds one, the name may stand a few pixels farther off.
+ *
+ * With onlyNamed the items without a name are not drawn at all (see mapView),
+ * so only the dots of named items are in the way, and an item is named only
+ * if its own dot is clear of the names and dots chosen before it.
  */
-export type NamePlace = 'below' | 'above';
-
-export function visibleMapLabels(
+export function placeMapLabels(
   items: readonly MapLabelItem[],
   scale: number,
   onlyNamed = false,
-): Map<string, NamePlace> {
+  lines?: ArrayLike<number>,
+): MapNames {
   const CELL = 96;
   const GAP = 2;
   const cellKey = (column: number, row: number) => column * 100003 + row;
-  type Box = { left: number; right: number; top: number; bottom: number };
+  const count = items.length;
+  const dotX = new Float64Array(count);
+  const dotY = new Float64Array(count);
+  const dot = new Float64Array(count);
   const dots = new Map<number, number[]>();
-  const spots = items.map((item) => {
-    const x = item.x * scale;
-    const y = item.y * scale;
-    const half = item.shape.halfWidth * scale + GAP;
-    const top = item.shape.top * scale - GAP;
-    const bottom = item.shape.bottom * scale + GAP;
-    return {
-      half,
-      dotX: x,
-      dotY: y,
-      dot: item.shape.radius * scale + 1,
-      below: { left: x - half, right: x + half, top: y + top, bottom: y + bottom },
-      // The same box mirrored to the other side of the dot.
-      above: { left: x - half, right: x + half, top: y - bottom, bottom: y - top },
-    };
-  });
+  for (let i = 0; i < count; i++) {
+    dotX[i] = items[i].x * scale;
+    dotY[i] = items[i].y * scale;
+    dot[i] = items[i].shape.radius * scale + 1;
+  }
   const addDot = (i: number) => {
-    const spot = spots[i];
-    const key = cellKey(
-      Math.floor(spot.dotX / CELL),
-      Math.floor(spot.dotY / CELL),
-    );
+    const key = cellKey(Math.floor(dotX[i] / CELL), Math.floor(dotY[i] / CELL));
     const list = dots.get(key);
     if (list) list.push(i);
     else dots.set(key, [i]);
   };
-  if (!onlyNamed) spots.forEach((_, i) => addDot(i));
+  if (!onlyNamed) for (let i = 0; i < count; i++) addDot(i);
+  /** The box on screen, with the clear space names keep around them. */
+  const boxAt = (i: number, place: NamePlace): Box => {
+    const box = mapNameBox(items[i].shape, place, scale);
+    return {
+      left: dotX[i] + box.left * scale - GAP,
+      right: dotX[i] + box.right * scale + GAP,
+      top: dotY[i] + box.top * scale - GAP,
+      bottom: dotY[i] + box.bottom * scale + GAP,
+    };
+  };
+  /** When unnamed items are not drawn, a new item needs room for its dot too. */
+  const withDot = (i: number, box: Box): Box =>
+    onlyNamed
+      ? {
+          left: Math.min(box.left, dotX[i] - dot[i]),
+          right: Math.max(box.right, dotX[i] + dot[i]),
+          top: Math.min(box.top, dotY[i] - dot[i]),
+          bottom: Math.max(box.bottom, dotY[i] + dot[i]),
+        }
+      : box;
   const placed = new Map<number, Box[]>();
-  const visible = new Map<string, NamePlace>();
-  /** How many dots and placed names the box touches; stops at the first unless asked to count. */
-  const covered = (i: number, box: Box, countAll = false) => {
-    const firstColumn = Math.floor(box.left / CELL);
-    const lastColumn = Math.floor(box.right / CELL);
-    const firstRow = Math.floor(box.top / CELL);
-    const lastRow = Math.floor(box.bottom / CELL);
-    let count = 0;
+  /** Calls back for every dot the box touches; a true return stops the search. */
+  const dotsIn = (i: number, box: Box, each: (j: number) => boolean | void) => {
     // Dots reach at most one cell beyond the one holding their centre.
-    for (let column = firstColumn - 1; column <= lastColumn + 1; column++)
-      for (let row = firstRow - 1; row <= lastRow + 1; row++) {
-        for (const j of dots.get(cellKey(column, row)) || []) {
-          const other = spots[j];
+    const lastColumn = Math.floor(box.right / CELL) + 1;
+    const lastRow = Math.floor(box.bottom / CELL) + 1;
+    for (let column = Math.floor(box.left / CELL) - 1; column <= lastColumn; column++)
+      for (let row = Math.floor(box.top / CELL) - 1; row <= lastRow; row++) {
+        const list = dots.get(cellKey(column, row));
+        if (!list) continue;
+        for (const j of list)
           if (
             j !== i &&
-            other.dotX + other.dot > box.left &&
-            other.dotX - other.dot < box.right &&
-            other.dotY + other.dot > box.top &&
-            other.dotY - other.dot < box.bottom
-          ) {
-            count++;
-            if (!countAll) return count;
-          }
-        }
-        // A name spanning several cells is listed in each: this may count it
-        // more than once, which only weighs it more.
-        for (const other of placed.get(cellKey(column, row)) || [])
+            dotX[j] + dot[j] > box.left &&
+            dotX[j] - dot[j] < box.right &&
+            dotY[j] + dot[j] > box.top &&
+            dotY[j] - dot[j] < box.bottom &&
+            each(j)
+          )
+            return;
+      }
+  };
+  const onName = (box: Box) => {
+    const lastColumn = Math.floor(box.right / CELL);
+    const lastRow = Math.floor(box.bottom / CELL);
+    for (let column = Math.floor(box.left / CELL); column <= lastColumn; column++)
+      for (let row = Math.floor(box.top / CELL); row <= lastRow; row++) {
+        const list = placed.get(cellKey(column, row));
+        if (!list) continue;
+        for (const other of list)
           if (
             other.right > box.left &&
             other.left < box.right &&
             other.bottom > box.top &&
             other.top < box.bottom
-          ) {
-            count++;
-            if (!countAll) return count;
-          }
+          )
+            return true;
       }
-    return count;
+    return false;
   };
-  const isFree = (i: number, box: Box) => !covered(i, box);
-  const order = items
-    .map((_, i) => i)
-    .sort((a, b) => Number(!!items[b].forced) - Number(!!items[a].forced) || a - b);
+  const isFree = (i: number, box: Box) => {
+    if (onName(box)) return false;
+    let free = true;
+    dotsIn(i, box, () => {
+      free = false;
+      return true;
+    });
+    return free;
+  };
+  let indexOf: Map<string, number> | undefined;
+  /**
+   * How many lines pass through the box: other items' lines, and the item's
+   * own links apart. Those leave its dot in every direction, and a name next
+   * to its dot has them run under it, as every name does.
+   */
+  const linesIn = (i: number, box: Box) => {
+    let other = 0;
+    let own = 0;
+    if (!lines) return { other, own };
+    const fromDot = (x: number, y: number) =>
+      Math.abs(x - dotX[i]) < 0.01 && Math.abs(y - dotY[i]) < 0.01;
+    for (let k = 0; k < lines.length; k += 4) {
+      const x0 = lines[k] * scale;
+      const y0 = lines[k + 1] * scale;
+      const x1 = lines[k + 2] * scale;
+      const y1 = lines[k + 3] * scale;
+      if (
+        (x0 < box.left && x1 < box.left) ||
+        (x0 > box.right && x1 > box.right) ||
+        (y0 < box.top && y1 < box.top) ||
+        (y0 > box.bottom && y1 > box.bottom) ||
+        !segmentMeetsBox(x0, y0, x1, y1, box)
+      )
+        continue;
+      if (fromDot(x0, y0) || fromDot(x1, y1)) own++;
+      else other++;
+    }
+    return { other, own };
+  };
+  /**
+   * What lies in the way of a forced name: another name most, then the dots of
+   * the items it links to (the ones a reader is looking for, drawn in ink
+   * while it is pointed at), then other dots, then other items' lines. Other
+   * dots and lines can recede behind a plate; linked dots should not.
+   */
+  const inTheWay = (i: number, box: Box) => {
+    indexOf ??= new Map(items.map((item, j) => [item.key, j]));
+    const linked = new Set<number>();
+    let cost = onName(box) ? 1_000_000 : 0;
+    for (const key of items[i].links || []) {
+      const j = indexOf.get(key);
+      if (j !== undefined) linked.add(j);
+    }
+    dotsIn(i, box, (j) => {
+      cost += linked.has(j) ? LINKED_DOT_COST : 1_000;
+    });
+    const { other, own } = linesIn(i, box);
+    cost += other;
+    // Where the name needs a plate all the same, its own links weigh half a
+    // line: the plate then covers as little of them as it can.
+    return cost ? cost + own / 2 : 0;
+  };
+
+  const names = new Map<string, NamePlace>();
+  const plated = new Map<string, number>();
+  const under = new Set<string>();
+  const nudged = new Map<string, number>();
+  const order: number[] = [];
+  for (let i = 0; i < count; i++) if (items[i].forced) order.push(i);
+  for (let i = 0; i < count; i++) if (!items[i].forced) order.push(i);
   for (const i of order) {
-    const spot = spots[i];
+    const item = items[i];
+    // With only named items drawn, a name sits below its dot: nothing but the
+    // place tells which name goes with which dot.
+    const first: NamePlace = !onlyNamed && item.above ? 'above' : 'below';
     let place: NamePlace | undefined;
-    // With only named items drawn, every name sits below its dot: nothing but
-    // the place tells which name goes with which dot. Otherwise a name takes
-    // the side the layout gave it room on, and the other if only that is free.
-    const sides: NamePlace[] = onlyNamed
-      ? ['below']
-      : items[i].above
-        ? ['above', 'below']
-        : ['below', 'above'];
-    // A forced name takes the side where it covers less.
-    if (items[i].forced)
-      place =
-        sides.length > 1 &&
-        covered(i, spot[sides[1]], true) < covered(i, spot[sides[0]], true)
-          ? sides[1]
-          : sides[0];
-    else
-      for (const side of sides) {
-        const name = spot[side];
-        // When unnamed items are not drawn, a new item needs room for its dot too.
-        const box = onlyNamed
-          ? {
-              left: Math.min(name.left, spot.dotX - spot.dot),
-              right: Math.max(name.right, spot.dotX + spot.dot),
-              top: Math.min(name.top, spot.dotY - spot.dot),
-              bottom: Math.max(name.bottom, spot.dotY + spot.dot),
-            }
-          : name;
-        if (isFree(i, box)) {
-          place = side;
+    let away = 0;
+    if (item.forced) {
+      let least = Infinity;
+      let inWay = 0;
+      const consider = (candidate: NamePlace, extra: number) => {
+        const cost = inTheWay(
+          i,
+          withDot(i, nudge(boxAt(i, candidate), candidate, extra)),
+        );
+        if (cost + extra * NUDGE_COST < least) {
+          least = cost + extra * NUDGE_COST;
+          inWay = cost;
+          place = candidate;
+          away = extra;
+        }
+      };
+      for (const candidate of FORCED_PLACES[first]) {
+        consider(candidate, 0);
+        if (!least) break;
+      }
+      // Where every place beside the dot holds a linked dot or a name, the
+      // name may stand a few pixels farther off.
+      if (least >= LINKED_DOT_COST)
+        for (const extra of NUDGES)
+          for (const candidate of FORCED_PLACES[first]) consider(candidate, extra);
+      if (away) nudged.set(item.key, away);
+      if (inWay) {
+        plated.set(item.key, inWay);
+        dotsIn(i, nudge(boxAt(i, place!), place!, away), (j) => {
+          under.add(items[j].key);
+        });
+      }
+    } else {
+      const second: NamePlace = first === 'below' ? 'above' : 'below';
+      for (const candidate of onlyNamed ? [first] : [first, second])
+        if (isFree(i, withDot(i, boxAt(i, candidate)))) {
+          place = candidate;
           break;
         }
-      }
+    }
     if (!place) continue;
-    visible.set(items[i].key, place);
+    names.set(item.key, place);
     if (onlyNamed) addDot(i);
-    const name = spot[place];
-    const box = onlyNamed
-      ? {
-          left: Math.min(name.left, spot.dotX - spot.dot),
-          right: Math.max(name.right, spot.dotX + spot.dot),
-          top: Math.min(name.top, spot.dotY - spot.dot),
-          bottom: Math.max(name.bottom, spot.dotY + spot.dot),
-        }
-      : name;
-    for (
-      let column = Math.floor(box.left / CELL);
-      column <= Math.floor(box.right / CELL);
-      column++
-    )
-      for (
-        let row = Math.floor(box.top / CELL);
-        row <= Math.floor(box.bottom / CELL);
-        row++
-      ) {
+    const box = withDot(i, nudge(boxAt(i, place), place, away));
+    const lastColumn = Math.floor(box.right / CELL);
+    const lastRow = Math.floor(box.bottom / CELL);
+    for (let column = Math.floor(box.left / CELL); column <= lastColumn; column++)
+      for (let row = Math.floor(box.top / CELL); row <= lastRow; row++) {
         const key = cellKey(column, row);
         const list = placed.get(key);
         if (list) list.push(box);
         else placed.set(key, [box]);
       }
   }
-  return visible;
+  return { names, plated, under, nudged };
+}
+
+/** Extra distances a forced name may stand off its dot, on screen. */
+const NUDGES = [4, 8, 12, 16];
+/** A pixel farther off weighs a quarter of a dot under the name. */
+const NUDGE_COST = 250;
+const LINKED_DOT_COST = 100_000;
+
+/** The way a name at a place lies from its dot, one pixel long. */
+export function mapNameStep(place: NamePlace): { x: number; y: number } {
+  const x = place.endsWith('right') ? 1 : place.endsWith('left') ? -1 : 0;
+  const y = place.startsWith('below') ? 1 : place.startsWith('above') ? -1 : 0;
+  const length = Math.hypot(x, y);
+  return { x: x / length, y: y / length };
+}
+
+function nudge(box: Box, place: NamePlace, extra: number): Box {
+  if (!extra) return box;
+  const step = mapNameStep(place);
+  return {
+    left: box.left + step.x * extra,
+    right: box.right + step.x * extra,
+    top: box.top + step.y * extra,
+    bottom: box.bottom + step.y * extra,
+  };
+}
+
+/** The places a forced name tries, by the side the layout gave it room on. */
+const FORCED_PLACES: Record<'below' | 'above', NamePlace[]> = {
+  below: [
+    'below',
+    'above',
+    'right',
+    'left',
+    'below-right',
+    'below-left',
+    'above-right',
+    'above-left',
+  ],
+  above: [
+    'above',
+    'below',
+    'right',
+    'left',
+    'above-right',
+    'above-left',
+    'below-right',
+    'below-left',
+  ],
+};
+
+/** Whether the segment from (x0, y0) to (x1, y1) passes through the box (Liang–Barsky). */
+function segmentMeetsBox(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  box: Box,
+): boolean {
+  let from = 0;
+  let to = 1;
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const edges = [
+    [-dx, x0 - box.left],
+    [dx, box.right - x0],
+    [-dy, y0 - box.top],
+    [dy, box.bottom - y0],
+  ];
+  for (const [p, q] of edges) {
+    if (p === 0) {
+      if (q < 0) return false;
+      continue;
+    }
+    const t = q / p;
+    if (p < 0) {
+      if (t > to) return false;
+      if (t > from) from = t;
+    } else {
+      if (t < from) return false;
+      if (t < to) to = t;
+    }
+  }
+  return from < to;
+}
+
+/** The names placeMapLabels shows. */
+export function visibleMapLabels(
+  items: readonly MapLabelItem[],
+  scale: number,
+  onlyNamed = false,
+): Map<string, NamePlace> {
+  return placeMapLabels(items, scale, onlyNamed).names;
 }
 
 /** The size compact names are drawn at. */

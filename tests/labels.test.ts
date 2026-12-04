@@ -5,13 +5,16 @@ import {
   LABEL_LINE_HEIGHT,
   MAP_MIN_LABEL_PX,
   mapLabelLines,
+  mapNameBox,
+  mapNameStep,
   mapNodeShape,
   planCompactLabels,
+  placeMapLabels,
   splitTitle,
   textWidthEm,
   visibleMapLabels,
 } from '../src/domain/labels';
-import type { MapLabelItem } from '../src/domain/labels';
+import type { MapLabelItem, NamePlace } from '../src/domain/labels';
 import type { PublicWikiIndex } from '../src/domain/wiki';
 
 // The published wiki: long titles that share words, two of them on the bottom row.
@@ -145,6 +148,31 @@ describe('names on the large map', () => {
     shape: mapNodeShape('드롭다운', 1, false, 1),
     ...extra,
   });
+  /** The other items whose dots the name of `key` covers, at 100%. */
+  const dotsUnder = (
+    items: readonly MapLabelItem[],
+    key: string,
+    place: NamePlace,
+    away = 0,
+  ) => {
+    const item = items.find((other) => other.key === key)!;
+    const box = mapNameBox(item.shape, place, 1);
+    const step = mapNameStep(place);
+    const left = item.x + box.left + step.x * away;
+    const right = item.x + box.right + step.x * away;
+    const top = item.y + box.top + step.y * away;
+    const bottom = item.y + box.bottom + step.y * away;
+    return items
+      .filter(
+        (other) =>
+          other.key !== key &&
+          other.x + other.shape.radius > left &&
+          other.x - other.shape.radius < right &&
+          other.y + other.shape.radius > top &&
+          other.y - other.shape.radius < bottom,
+      )
+      .map((other) => other.key);
+  };
   it('shows the more important of two names that would overlap', () => {
     const items = [at('a', 0, 0), at('b', 40, 4), at('c', 400, 0)];
     // The less important one moves above its dot, where it is clear.
@@ -172,16 +200,85 @@ describe('names on the large map', () => {
   it('always shows a forced name: the current item and the one pointed at', () => {
     const crowd = [at('b', 20, 30), at('c', -20, -30)];
     expect(visibleMapLabels([at('a', 0, 0), ...crowd], 1).has('a')).toBe(false);
-    expect(
-      visibleMapLabels([at('a', 0, 0, { forced: true }), ...crowd], 1).get('a'),
-    ).toBe('below');
-    // It takes the side where it covers less.
-    expect(
-      visibleMapLabels(
-        [at('a', 0, 0, { forced: true }), ...crowd, at('d', 0, 32)],
-        1,
-      ).get('a'),
-    ).toBe('above');
+    // Below and above are taken: it goes beside the dot, where nothing is.
+    for (const items of [
+      [at('a', 0, 0, { forced: true }), ...crowd],
+      [at('a', 0, 0, { forced: true }), ...crowd, at('d', 0, 32)],
+    ]) {
+      const placed = placeMapLabels(items, 1);
+      const place = placed.names.get('a')!;
+      expect(['below', 'above']).not.toContain(place);
+      expect(placed.plated.size).toBe(0);
+      expect(dotsUnder(items, 'a', place)).toEqual([]);
+    }
+  });
+  it('keeps a forced name off the lines of other items when it can', () => {
+    const items = [at('a', 0, 0, { forced: true }), at('p', -60, 30), at('q', 60, 30)];
+    // A line from p to q runs where the name would sit below its dot.
+    expect(placeMapLabels(items, 1).names.get('a')).toBe('below');
+    const placed = placeMapLabels(items, 1, false, [-60, 30, 60, 30]);
+    expect(placed.names.get('a')).toBe('above');
+    expect(placed.plated.size).toBe(0);
+  });
+  // Dots in each of the eight places around a forced item's dot.
+  const ring = (distance: number, extra: Partial<MapLabelItem> = {}) => [
+    at('a', 0, 0, { forced: true, ...extra }),
+    ...[
+      [0, 1],
+      [0, -1],
+      [1, 0],
+      [-1, 0],
+      [1, 0.45],
+      [-1, 0.45],
+      [1, -0.45],
+      [-1, -0.45],
+    ].map(([x, y], i) => at('r' + i, x * distance, y * distance * 1.4)),
+  ];
+  it('puts a forced name with nowhere clear on a plate, sparing linked dots', () => {
+    const items = ring(30);
+    const placed = placeMapLabels(items, 1);
+    expect(placed.names.has('a')).toBe(true);
+    expect(placed.plated.has('a')).toBe(true);
+    // The dots it lies on are named to recede behind it.
+    const under = dotsUnder(items, 'a', placed.names.get('a')!);
+    expect(under.length).toBeGreaterThan(0);
+    for (const key of under) expect(placed.under.has(key)).toBe(true);
+  });
+  it('covers other dots rather than a linked one', () => {
+    // One dot below the item, two in each other place.
+    const around = (links?: string[]) => [
+      at('a', 0, 0, { forced: true, links }),
+      at('r0', 0, 36),
+      ...[
+        [-15, -30],
+        [15, -30],
+        [30, 0],
+        [60, 0],
+        [-30, 0],
+        [-60, 0],
+        [50, 20],
+        [-50, 20],
+        [50, -20],
+        [-50, -20],
+      ].map(([x, y], i) => at('u' + i, x, y)),
+    ];
+    expect(placeMapLabels(around(), 1).names.get('a')).toBe('below');
+    // When r0 is an item it links to, its dot stays in view.
+    const items = around(['r0']);
+    const placed = placeMapLabels(items, 1);
+    expect(placed.names.get('a')).not.toBe('below');
+    expect(placed.under.has('r0')).toBe(false);
+    expect(dotsUnder(items, 'a', placed.names.get('a')!)).not.toContain('r0');
+  });
+  it('stands a forced name a little off its dot rather than cover a linked one', () => {
+    const keys = Array.from({ length: 8 }, (_, i) => 'r' + i);
+    const items = ring(14, { links: keys });
+    const placed = placeMapLabels(items, 1);
+    const place = placed.names.get('a')!;
+    const away = placed.nudged.get('a') ?? 0;
+    expect(away).toBeGreaterThan(0);
+    expect(away).toBeLessThanOrEqual(16);
+    expect(dotsUnder(items, 'a', place, away)).toEqual([]);
   });
   it('puts a name on the side the layout gave it room on', () => {
     expect(visibleMapLabels([at('a', 0, 0, { above: true })], 1).get('a')).toBe(

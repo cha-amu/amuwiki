@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { FrameLocator, Page } from '@playwright/test';
 import { loadEnv } from 'vite';
 import fixture from '../fixtures/public-wiki.json' with { type: 'json' };
 import { resolveConfig } from '../../src/domain/config';
@@ -53,7 +53,25 @@ const parentUrl = (options: Record<string, string> = {}, keys?: string[]) => {
   return parent.href;
 };
 // Every link is one line; the lines of the item pointed at are drawn again in ink.
-const lines = '.graph-edges:not(.graph-edges--lit) line';
+/**
+ * How many lines a map draws, plain or lit: <line>s, and on the large map
+ * also the subpaths of the one path that draws all lines without arrowheads.
+ */
+const lineCount = (scope: Page | FrameLocator, lit = false) =>
+  scope
+    .locator(lit ? '.graph-edges--lit' : '.graph-edges:not(.graph-edges--lit)')
+    .evaluateAll((groups) =>
+      groups.reduce(
+        (count, group) =>
+          count +
+          group.querySelectorAll('line').length +
+          [...group.querySelectorAll('path')].reduce(
+            (n, path) => n + (path.getAttribute('d')?.match(/M/gu)?.length ?? 0),
+            0,
+          ),
+        0,
+      ),
+    );
 const sendResourceMessage = (page: Page, data: unknown) =>
   page.evaluate((message) => {
     document
@@ -197,7 +215,9 @@ test('graph click navigates and dragging a node or canvas never navigates', asyn
   await expect(node).toHaveCount(1);
   await expect(canvas).toBeVisible();
   const originalUrl = page.url();
-  const shape = node.locator('.graph-node-shape');
+  // The large map draws its dots apart from their links: the hit area is
+  // centred on the dot.
+  const shape = node.locator('.graph-node-hit');
   const bounds = await shape.boundingBox();
   expect(bounds).not.toBeNull();
   const before = await node.getAttribute('transform');
@@ -303,7 +323,7 @@ test('parent resources wait, time out to documents, and replace the complete all
       '.graph-node[data-kind="post"], .graph-node[data-kind="asset"]',
     ),
   ).toHaveCount(0);
-  await expect(frame.locator(lines)).toHaveCount(4);
+  await expect.poll(() => lineCount(frame)).toBe(4);
   // The finder lists what the map draws: open it on every item and leave it open.
   await frame.getByRole('combobox').focus();
   await frame.getByRole('combobox').press('ArrowDown');
@@ -317,7 +337,7 @@ test('parent resources wait, time out to documents, and replace the complete all
   await expect(frame.locator('.graph-node[data-kind="asset"]')).toHaveCount(
     0,
   );
-  await expect(frame.locator(lines)).toHaveCount(5);
+  await expect.poll(() => lineCount(frame)).toBe(5);
   await expect(frame.getByRole('option')).toHaveCount(6);
   await sendResourceMessage(page, { type: 'amuwiki:resources', keys: [''] });
   await expect(frame.locator('.graph-node[data-kind="post"]')).toHaveCount(1);
@@ -330,11 +350,11 @@ test('parent resources wait, time out to documents, and replace the complete all
   await expect(frame.locator('.graph-node[data-kind="asset"]')).toHaveCount(
     1,
   );
-  await expect(frame.locator(lines)).toHaveCount(5);
+  await expect.poll(() => lineCount(frame)).toBe(5);
   await expect(frame.getByRole('option')).toHaveCount(6);
   await sendResourceMessage(page, { type: 'amuwiki:resources', keys: [] });
   await expect(frame.locator('.graph-node')).toHaveCount(5);
-  await expect(frame.locator(lines)).toHaveCount(4);
+  await expect.poll(() => lineCount(frame)).toBe(4);
   await expect(frame.getByRole('option')).toHaveCount(5);
 });
 
@@ -974,7 +994,11 @@ const termWiki = (groups: number[], unlinked: number) => {
   value.resources = [];
   return value;
 };
-// What a reader sees: names in view that touch another name or another item's dot.
+// What a reader sees: names in view that touch another name or another item's
+// dot. The large map draws the dots of one size as one path of subpaths
+// without length, as wide as its stroke, and the others as shapes of their own.
+// Dots receding behind a name on a plate are counted apart (faded); every item
+// keeps its dot, so dots drawn and faded together make the items drawn.
 const clashes = (page: Page) =>
   page.evaluate(() => {
     const inView = (box: DOMRect) =>
@@ -993,14 +1017,46 @@ const clashes = (page: Page) =>
         box: element.querySelector('text')!.getBoundingClientRect(),
       }))
       .filter((name) => inView(name.box));
-    const dots = [...document.querySelectorAll('.graph-node')].map(
-      (element) => ({
-        key: element.getAttribute('data-node-key'),
-        box: element
-          .querySelector('.graph-node-shape')!
-          .getBoundingClientRect(),
-      }),
+    const centres = [...document.querySelectorAll('.graph-node')].map(
+      (element) => {
+        const box = element
+          .querySelector('.graph-node-hit')!
+          .getBoundingClientRect();
+        return {
+          key: element.getAttribute('data-node-key'),
+          x: box.left + box.width / 2,
+          y: box.top + box.height / 2,
+        };
+      },
     );
+    const keyAt = (x: number, y: number) =>
+      centres.find(
+        (centre) => Math.abs(centre.x - x) < 0.5 && Math.abs(centre.y - y) < 0.5,
+      )?.key ?? null;
+    const dots: Array<{ key: string | null; box: DOMRect }> = [];
+    for (const path of document.querySelectorAll<SVGPathElement>(
+      '.graph-dot-rim',
+    )) {
+      const matrix = path.getScreenCTM()!;
+      const half = (Number(path.getAttribute('stroke-width')) * matrix.a) / 2;
+      for (const [, x, y] of path
+        .getAttribute('d')!
+        .matchAll(/M(-?[\d.]+) (-?[\d.]+)h0/gu)) {
+        const point = new DOMPoint(Number(x), Number(y)).matrixTransform(matrix);
+        dots.push({
+          key: keyAt(point.x, point.y),
+          box: new DOMRect(point.x - half, point.y - half, 2 * half, 2 * half),
+        });
+      }
+    }
+    for (const shape of document.querySelectorAll(
+      '.graph-node-shape:not(.is-under)',
+    ))
+      dots.push({
+        key: shape.getAttribute('data-shape-of'),
+        box: shape.getBoundingClientRect(),
+      });
+    const faded = document.querySelectorAll('.graph-node-shape.is-under').length;
     const found: string[] = [];
     names.forEach((a, i) => {
       for (const b of names.slice(i + 1))
@@ -1020,6 +1076,8 @@ const clashes = (page: Page) =>
           name.box.bottom > innerHeight,
       ).length,
       dotsOutside: dots.filter((dot) => !inView(dot.box)).length,
+      faded,
+      drawn: new Set(dots.map((dot) => dot.key)).size + faded,
     };
   });
 
@@ -1038,6 +1096,8 @@ test('the large map opens on the surroundings of its document and switches to th
     names: 6,
     outside: 0,
     dotsOutside: 0,
+    faded: 0,
+    drawn: 6,
   });
   await page.screenshot({ path: evidence('map-near', info.project.name) });
   await page.getByText('전체', { exact: true }).click();
@@ -1103,12 +1163,43 @@ test('a wiki of hundreds of documents fits the frame, names what has room and mo
   const idle = await frames();
   await page.waitForTimeout(350);
   expect(await frames()).toBe(idle);
-  // Zooming in spreads the dots: more names fit, and still none overlaps.
-  const all = () => page.locator('.graph-name').count();
-  const before = await all();
+  if (info.project.name !== 'mobile') {
+    // Pointing at the most connected item in the crowd of the first view: its
+    // name shows clear of every dot drawn in full, the dots it lies on recede
+    // behind it, and no item loses its dot.
+    const hub = 'doc:t0-0';
+    const dot = (await page
+      .locator(`[data-node-key="${hub}"] .graph-node-hit`)
+      .boundingBox())!;
+    await page.mouse.move(dot.x + dot.width / 2, dot.y + dot.height / 2);
+    await expect(page.locator(`[data-name-of="${hub}"]`)).toBeVisible();
+    const pointing = await clashes(page);
+    expect(pointing.found).toEqual([]);
+    expect(pointing.drawn).toBe(await page.locator('.graph-node').count());
+    await page.screenshot({ path: evidence('map-526-pointing', info.project.name) });
+    await page.mouse.move(2, 400);
+  }
+  // Zooming in spreads the dots: names that had no room come out, and still
+  // none overlaps. (Names are drawn in and around the frame only.)
+  const namedInView = () =>
+    page.locator('.graph-name').evaluateAll((names) =>
+      names
+        .filter((name) => {
+          const box = name.getBoundingClientRect();
+          return (
+            box.right > 0 &&
+            box.left < innerWidth &&
+            box.bottom > 0 &&
+            box.top < innerHeight
+          );
+        })
+        .map((name) => name.getAttribute('data-name-of')),
+    );
+  const before = new Set(await namedInView());
   for (let i = 0; i < 5; i++)
     await page.getByRole('button', { name: '지도 확대', exact: true }).click();
-  expect(await all()).toBeGreaterThan(before);
+  const after = await namedInView();
+  expect(after.filter((key) => !before.has(key)).length).toBeGreaterThan(10);
   expect((await clashes(page)).found).toEqual([]);
   await page.screenshot({ path: evidence('map-526-zoomed', info.project.name) });
 });
@@ -1124,7 +1215,7 @@ test('pointing at an item keeps it and its neighbours in ink and names it', asyn
   // t0-20 links to its parent t0-9 and its children t0-41 and t0-42.
   const key = 'doc:t0-20';
   const dot = (await page
-    .locator(`[data-node-key="${key}"] .graph-node-shape`)
+    .locator(`[data-node-key="${key}"] .graph-node-hit`)
     .boundingBox())!;
   await page.mouse.move(dot.x + dot.width / 2, dot.y + dot.height / 2);
   await expect(page.locator('.graph')).toHaveClass(/is-pointing/u);
@@ -1132,8 +1223,10 @@ test('pointing at an item keeps it and its neighbours in ink and names it', asyn
   for (const lit of [key, 'doc:t0-9', 'doc:t0-41', 'doc:t0-42'])
     await expect(page.locator(`[data-node-key="${lit}"]`)).toHaveClass(/is-lit/u);
   await expect(page.locator(`[data-name-of="${key}"]`)).toHaveText('용어 0-20');
-  await expect(page.locator('.graph-edges--lit line')).toHaveCount(3);
-  await expect(page.locator('.graph-node:not(.is-lit) .graph-node-shape').first()).toHaveCSS('opacity', '0.35');
+  await expect.poll(() => lineCount(page, true)).toBe(3);
+  // The lit dots are drawn in ink above the others, which recede.
+  await expect(page.locator('.graph-node-shape.is-lit')).toHaveCount(4);
+  await expect(page.locator('.graph-dots')).toHaveCSS('opacity', '0.35');
   await page.screenshot({ path: evidence('map-pointing', info.project.name) });
   await page.mouse.move(2, 400);
   await expect(page.locator('.graph')).not.toHaveClass(/is-pointing/u);
@@ -1179,7 +1272,7 @@ test('an item is found by typing part of its name, also from the surroundings of
   const node = page.locator('[data-node-key="doc:t0-141"]');
   await expect(node).toBeFocused();
   await expect(page.locator('[data-name-of="doc:t0-141"]')).toHaveText('용어 0-141');
-  const dot = (await node.locator('.graph-node-shape').boundingBox())!;
+  const dot = (await node.locator('.graph-node-hit').boundingBox())!;
   const view = page.viewportSize()!;
   expect(Math.abs(dot.x + dot.width / 2 - view.width / 2)).toBeLessThan(2);
   expect(dot.y).toBeGreaterThan(60);
@@ -1211,7 +1304,7 @@ test('on a touch screen the first press names an unnamed dot, the next opens it,
     );
     for (const node of document.querySelectorAll('.graph-node')) {
       const key = node.getAttribute('data-node-key')!;
-      const box = node.querySelector('.graph-node-shape')!.getBoundingClientRect();
+      const box = node.querySelector('.graph-node-hit')!.getBoundingClientRect();
       const x = box.left + box.width / 2;
       const y = box.top + box.height / 2;
       if (
@@ -1303,7 +1396,7 @@ test('the small whole-wiki map draws a large wiki as the large map does, naming 
   expect((await clashes(page)).found).toEqual([]);
   for (let i = 0; i < 4; i++) await zoomIn.click();
   await expect(page.locator('.graph-node')).toHaveCount(total);
-  expect(await page.locator(lines).count()).toBeGreaterThan(total / 2);
+  expect(await lineCount(page)).toBeGreaterThan(total / 2);
   expect((await clashes(page)).found).toEqual([]);
   await page.screenshot({
     path: evidence('embed-198px-large-wiki-zoomed', info.project.name),

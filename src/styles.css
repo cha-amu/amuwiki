@@ -272,77 +272,88 @@ svg {
 .graph-empty svg {
   opacity: 0.6;
 }
-/* The large map (the blog's dialog). Sizes that follow the zoom are variables
-   on the camera group: zooming restyles the drawing without redrawing it.
-   Lengths inside the drawing are drawing units, so 1px there is one unit. */
-.graph--map .graph-edges line {
-  /* Widths in screen pixels: zooming never has to restyle a line. */
-  vector-effect: non-scaling-stroke;
-  stroke-width: calc(var(--edge) * 1px);
+/* The large map (the blog's dialog). Lengths inside the drawing are drawing
+   units, so 1px there is one unit. Sizes that follow the zoom are set by
+   MapGraph on the few elements that carry them, never on every item. */
+.graph--map .graph-links {
+  fill: none;
+  stroke: #848484;
 }
+.graph--map .graph-edges line {
+  stroke-width: inherit;
+}
+.graph--map .graph-edges--lit .graph-links,
 .graph--map .graph-edges--lit line {
   stroke: var(--ink);
-  stroke-width: calc(var(--edge-lit) * 1px);
 }
 /* Far away an arrowhead is a speck on a dot drawn larger than its place. */
 .graph--map .is-far .graph-edges line {
   marker-end: none;
 }
+/* Hit areas are never painted, only pressed. */
 .graph--map .graph-node-hit {
+  fill: none;
+  pointer-events: all;
   transform: scale(min(var(--hit), var(--reach)));
 }
-.graph--map .graph-node-shape,
-.graph--map .graph-node:hover .graph-node-shape {
-  transform: scale(var(--dot));
-  stroke-width: var(--ring);
+/* Dots are paint only; the links lie underneath. All dots of one size are one
+   path of subpaths without length, drawn as wide as their round stroke: first
+   the ink of every dot, then its white face. */
+.graph--map .graph-shapes {
+  pointer-events: none;
 }
-.graph--map .graph-node.is-focus .graph-node-shape,
-.graph--map .graph-node.is-lit .graph-node-shape {
-  stroke-width: var(--ring-focus);
+.graph--map .graph-dot-rim,
+.graph--map .graph-dot-face {
+  fill: none;
+  stroke-linecap: round;
+}
+.graph--map .graph-dot-rim {
+  stroke: var(--ink);
+}
+.graph--map .graph-dot-face {
+  stroke: #fff;
+}
+.graph--map .graph-node-shape.is-focus {
+  fill: var(--mint);
 }
 /* Keyboard focus: a mint ring around the dot, as wide on screen at any zoom. */
 .graph--map .graph-node:focus-visible {
   outline: none;
 }
-.graph--map .graph-node:focus-visible .graph-node-hit {
+.graph--map .graph-focus-ring {
   fill: var(--mint);
-  transform: scale(calc(var(--r) * var(--dot) + var(--focus-ring)));
+  pointer-events: none;
 }
-.graph--map .graph-node:focus-visible .graph-node-shape {
-  filter: none;
-}
+/* Names are placed by MapGraph, in screen pixels; their size and halo are
+   set on their layer. */
 .graph--map .graph-name {
   cursor: pointer;
   outline: none;
 }
 .graph--map .graph-label {
-  font-size: calc(var(--font) * 1px);
-  stroke-width: var(--halo);
-  transform: translateY(
-    max(35px, calc((var(--r) * var(--dot) + var(--gap)) * 1px + 0.85em))
-  );
+  font-size: inherit;
+  stroke-width: inherit;
 }
-.graph--map .graph-label.is-focus {
-  font-size: calc(var(--font-focus) * 1px);
+/* The name of the current or pointed-at item, where no place around its dot
+   is clear, sits on a plate of the map's paper: the dots and lines under it
+   recede behind the name. */
+.graph--map .graph-name-plate {
+  fill: #fff;
+  fill-opacity: 0.85;
+  stroke: none;
 }
-/* A name with no room below its dot sits above it, as far from the dot. */
-.graph--map .graph-label.is-above {
-  transform: translateY(
-    calc(
-      0px - max(35px, (var(--r) * var(--dot) + var(--gap)) * 1px + 0.85em) +
-        0.55em - var(--more-lines) * 1.25em
-    )
-  );
+.graph--map .graph-node-shape.is-under {
+  opacity: 0.25;
 }
 /* Pointing at an item (hover, keyboard focus, a touch) keeps it and what it
    connects to in ink and lets the rest recede, as Quartz and Obsidian do. */
 .graph--map .graph-edges,
-.graph--map .graph-node-shape,
+.graph--map .graph-dots,
 .graph--map .graph-name {
   transition: opacity 0.12s;
 }
 .graph--map.is-pointing .graph-edges:not(.graph-edges--lit),
-.graph--map.is-pointing .graph-node:not(.is-lit) .graph-node-shape,
+.graph--map.is-pointing .graph-dots,
 .graph--map.is-pointing .graph-name:not(.is-lit) {
   opacity: 0.35;
 }
