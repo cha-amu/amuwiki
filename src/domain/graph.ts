@@ -118,6 +118,47 @@ export function selectGraph(
   };
 }
 
+/**
+ * The focus and every item within `depth` links of it, with the links among
+ * them: what the large map shows before the reader asks for the whole wiki.
+ */
+export function selectNeighborhood(
+  graph: WikiGraph,
+  focus: string | undefined,
+  depth = 2,
+): WikiGraph {
+  if (!focus || !graph.nodes.some((node) => node.key === focus))
+    return { nodes: [], edges: [] };
+  const neighbors = new Map<string, string[]>();
+  const link = (from: string, to: string) => {
+    const list = neighbors.get(from);
+    if (list) list.push(to);
+    else neighbors.set(from, [to]);
+  };
+  for (const edge of graph.edges) {
+    link(edge.source, edge.target);
+    link(edge.target, edge.source);
+  }
+  const reached = new Set([focus]);
+  let frontier = [focus];
+  for (let step = 0; step < depth && frontier.length; step++) {
+    const next: string[] = [];
+    for (const key of frontier)
+      for (const other of neighbors.get(key) || [])
+        if (!reached.has(other)) {
+          reached.add(other);
+          next.push(other);
+        }
+    frontier = next;
+  }
+  return {
+    nodes: graph.nodes.filter((node) => reached.has(node.key)),
+    edges: graph.edges.filter(
+      (edge) => reached.has(edge.source) && reached.has(edge.target),
+    ),
+  };
+}
+
 // Items without any connection gather in a grid this far from the connected
 // ones, so the empty space itself shows that nothing links them.
 export const UNCONNECTED_GAP = 160;
@@ -332,12 +373,14 @@ export interface Camera {
   y: number;
   zoom: number;
 }
+export const ZOOM_LIMITS = { min: 0.2, max: 6 };
 export function zoomCamera(
   camera: Camera,
   factor: number,
   anchor: Position,
+  limits: { min: number; max: number } = ZOOM_LIMITS,
 ): Camera {
-  const zoom = Math.max(0.2, Math.min(6, camera.zoom * factor));
+  const zoom = Math.max(limits.min, Math.min(limits.max, camera.zoom * factor));
   const ratio = zoom / camera.zoom;
   return {
     zoom,

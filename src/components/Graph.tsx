@@ -5,10 +5,15 @@ import { layoutGraph, selectGraph, zoomCamera } from '../domain/graph';
 import type { Camera, GraphNode, Position, WikiGraph } from '../domain/graph';
 import { documentUrl, rebaseBlogUrl } from '../domain/navigation';
 import { graphMessages } from '../domain/i18n';
-import { planCompactLabels, splitTitle } from '../domain/labels';
+import {
+  compactNamesOverlap,
+  planCompactLabels,
+  splitTitle,
+} from '../domain/labels';
 import type { Language } from '../domain/i18n';
 import { safeUrl } from '../domain/wiki';
 import { Icon } from './Icons';
+import { MapGraph } from './MapGraph';
 
 type Props = {
   graph: WikiGraph;
@@ -35,7 +40,95 @@ const resourceHref = (node: GraphNode) => {
 const nodeHref = (node: GraphNode) =>
   isResource(node) ? resourceHref(node) : documentUrl(node.id, config.wikiUrl);
 
-export function Graph({
+/**
+ * The blog's small map beside a document, the small map of the whole wiki
+ * beside its list, and the large map of its dialog.
+ */
+export function Graph(props: Props) {
+  if (props.scope === 'local') return <SmallGraph {...props} />;
+  if (props.compact) return <SmallWholeGraph {...props} />;
+  return (
+    <MapGraph
+      graph={props.graph}
+      focus={props.focus}
+      embed={props.embed}
+      lang={props.lang}
+    />
+  );
+}
+
+const frameOf = (size: { width: number; height: number }) => {
+  // Small embeds reserve screen-space margins for readable labels and controls;
+  // merely scaling the entire desktop drawing can clip a label at 190px wide.
+  const drawingHeight = Math.max(40, size.height - 42);
+  // Unconnected items sit beside or below the rest, whichever suits this frame;
+  // a quarter step keeps small resizes from rearranging the map.
+  const aspect = Math.max(
+    0.25,
+    Math.round((size.width / drawingHeight) * 4) / 4,
+  );
+  return { drawingHeight, aspect };
+};
+
+/**
+ * The whole wiki in the small frame. While every name fits, it is the small
+ * map as ever; a wiki too large for that is drawn as the large map draws it,
+ * naming what there is room for.
+ */
+function SmallWholeGraph(props: Props) {
+  const { graph, focus } = props;
+  const frame = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState(() =>
+    typeof window === 'undefined' || !window.innerWidth || !window.innerHeight
+      ? { width: 500, height: 320 }
+      : { width: window.innerWidth, height: window.innerHeight },
+  );
+  useEffect(() => {
+    const element = frame.current;
+    if (!element) return;
+    const observer = new ResizeObserver((entries) => {
+      const { width, height } = entries[0].contentRect;
+      if (width && height)
+        setSize((current) =>
+          current.width === width && current.height === height
+            ? current
+            : { width, height },
+        );
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const fits = useMemo(() => {
+    const selected = selectGraph(graph, 'all', focus);
+    if (!selected.nodes.length) return true;
+    const { drawingHeight, aspect } = frameOf(size);
+    const layout = layoutGraph(selected, focus, aspect);
+    return !compactNamesOverlap(
+      selected.nodes,
+      layout,
+      planCompactLabels(selected.nodes, layout, size.width, drawingHeight, focus),
+      size.width,
+      drawingHeight,
+    );
+  }, [graph, focus, size]);
+  return (
+    <div className="graph-frame" ref={frame}>
+      {fits ? (
+        <SmallGraph {...props} />
+      ) : (
+        <MapGraph
+          graph={graph}
+          focus={focus}
+          embed={props.embed}
+          lang={props.lang}
+          compact
+        />
+      )}
+    </div>
+  );
+}
+
+function SmallGraph({
   graph,
   focus,
   scope,
@@ -60,15 +153,11 @@ export function Graph({
   const suppressClick = useRef(false);
   const helpId = useId();
   const instanceId = useId().replace(/:/gu, '');
-  // Small embeds reserve screen-space margins for readable labels and controls;
-  // merely scaling the entire desktop drawing can clip a label at 190px wide.
-  const drawingHeight = compact ? Math.max(40, size.height - 42) : size.height;
-  // Unconnected items sit beside or below the rest, whichever suits this frame;
-  // a quarter step keeps small resizes from rearranging the map.
-  const aspect = Math.max(
-    0.25,
-    Math.round((size.width / drawingHeight) * 4) / 4,
-  );
+  const small = frameOf(size);
+  const drawingHeight = compact ? small.drawingHeight : size.height;
+  const aspect = compact
+    ? small.aspect
+    : Math.max(0.25, Math.round((size.width / size.height) * 4) / 4);
   const layout = useMemo(
     () => layoutGraph(selected, focus, aspect),
     [selected, focus, aspect],
@@ -78,7 +167,7 @@ export function Graph({
   const compactPlan = useMemo(
     () =>
       compact
-        ? planCompactLabels(selected.nodes, layout, size.width, drawingHeight)
+        ? planCompactLabels(selected.nodes, layout, size.width, drawingHeight, focus)
         : null,
     [compact, drawingHeight, layout, selected.nodes, size.width],
   );
@@ -240,21 +329,6 @@ export function Graph({
       if (event.key === '0' || event.key === 'Home') reset();
       else zoom(event.key === '-' ? 1 / 1.25 : 1.25);
     }
-  };
-  const revealNode = (key: string) => {
-    setActive(key);
-    const point = position(key);
-    const scale = Math.max(1, Math.min(6, 1 / fit));
-    setCamera({
-      zoom: scale,
-      x: size.width / 2 - (origin.x + point.x * fit) * scale,
-      y: size.height / 2 - (origin.y + point.y * fit) * scale,
-    });
-    svg.current
-      ?.querySelector<SVGAElement>(
-        `[data-node-index="${selected.nodes.findIndex((node) => node.key === key)}"]`,
-      )
-      ?.focus();
   };
   const missingFocus =
     !!focus &&
@@ -476,27 +550,6 @@ export function Graph({
               <Icon name="reset" size={16} />
             </button>
           </div>
-          {!compact && (
-            <div className="graph-picker">
-              <label className="sr-only" htmlFor={`${instanceId}-picker`}>
-                {messages.selectItem}
-              </label>
-              <select
-                id={`${instanceId}-picker`}
-                value=""
-                onChange={(event) => revealNode(event.target.value)}
-              >
-                <option value="" disabled>
-                  {messages.findItem}
-                </option>
-                {selected.nodes.map((node) => (
-                  <option key={node.key} value={node.key}>
-                    {node.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
         </>
       )}
     </div>
