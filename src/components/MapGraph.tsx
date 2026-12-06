@@ -84,6 +84,18 @@ const nodeHref = (node: GraphNode) => {
 };
 const hasArrow = (edge: GraphEdge) =>
   edge.type !== 'reference' && edge.type !== 'related';
+/**
+ * Moves a pointer's capture to the map itself. A browser that takes the
+ * captured element out of the page sends the loss to the document and the
+ * end of the touch nowhere the map can see it.
+ */
+const holdPointer = (element: Element, id: number) => {
+  try {
+    element.setPointerCapture(id);
+  } catch {
+    // The pointer has already ended.
+  }
+};
 
 /**
  * The large map of the blog's dialog. With a current item it opens on that
@@ -456,6 +468,13 @@ export function MapGraph({
         ? undefined
         : target.closest('[data-node-key]')?.getAttribute('data-node-key') ||
           undefined;
+    // A primary pointer is pressed while no other touch is down (Pointer
+    // Events), so a touch still counted here ended without reaching the map.
+    if (event.isPrimary) {
+      pointers.current.clear();
+      pinch.current = null;
+      drag.current = null;
+    }
     pointers.current.set(event.pointerId, local(event));
     tap.current = {
       key: node,
@@ -472,6 +491,10 @@ export function MapGraph({
       };
       drag.current = null;
       suppressClick.current = true;
+      // A pinch redraws the map, which may take away the dots the fingers
+      // came down on: the map holds both fingers from now on.
+      for (const id of pointers.current.keys())
+        holdPointer(event.currentTarget, id);
       return;
     }
     if (drag.current) return;
@@ -527,6 +550,15 @@ export function MapGraph({
         5
     )
       return;
+    if (!value.moved) {
+      // Now a drag, no longer a click on a link: the map holds the pointer,
+      // since moving the view or a dot may take the pressed dot off the map
+      // and with it the end of the gesture.
+      holdPointer(event.currentTarget, event.pointerId);
+      // The dot being moved is the one pointed at, as under a mouse, so it
+      // stays drawn with its name while it moves.
+      if (value.node) setHovered(value.node);
+    }
     value.moved = true;
     const dx = event.clientX - value.last.x;
     const dy = event.clientY - value.last.y;
@@ -837,6 +869,9 @@ export function MapGraph({
               }
             }}
             onLostPointerCapture={(event) => {
+              // A link lets go of a pointer when the map takes it over, or
+              // after the pointer's end, which endDrag has already handled.
+              if (event.target !== event.currentTarget) return;
               pointers.current.delete(event.pointerId);
               if (pointers.current.size < 2) pinch.current = null;
               drag.current = null;
