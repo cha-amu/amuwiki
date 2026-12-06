@@ -30,6 +30,8 @@ type Drag = {
   last: Position;
   node?: string;
   moved: boolean;
+  /** Pressed with the middle button, which moves the view from anywhere, a node included. */
+  middle: boolean;
 };
 const initialCamera: Camera = { x: 0, y: 0, zoom: 1 };
 const isResource = (node: GraphNode) =>
@@ -159,6 +161,7 @@ function SmallGraph({
   const [active, setActive] = useState<string | undefined>(focus);
   const drag = useRef<Drag | null>(null);
   const suppressClick = useRef(false);
+  const suppressAux = useRef(false);
   const helpId = useId();
   const instanceId = useId().replace(/:/gu, '');
   const small = frameOf(size);
@@ -252,18 +255,22 @@ function SmallGraph({
   }, [compact, selected.nodes.length]);
 
   const startDrag = (event: PointerEvent<SVGSVGElement>) => {
-    if (event.button !== 0 || drag.current) return;
+    const middle = event.button === 1 && event.pointerType === 'mouse';
+    if ((event.button !== 0 && !middle) || drag.current) return;
     const target = event.target as Element;
-    const node =
-      target.closest('[data-node-key]')?.getAttribute('data-node-key') ||
-      undefined;
+    const node = middle
+      ? undefined
+      : target.closest('[data-node-key]')?.getAttribute('data-node-key') ||
+        undefined;
     suppressClick.current = false;
+    suppressAux.current = false;
     drag.current = {
       id: event.pointerId,
       start: { x: event.clientX, y: event.clientY },
       last: { x: event.clientX, y: event.clientY },
       node,
       moved: false,
+      middle,
     };
     // Keep an ordinary click on its anchor. Capturing immediately on the SVG
     // would retarget pointerup/click to the canvas and prevent navigation.
@@ -306,7 +313,8 @@ function SmallGraph({
   };
   const endDrag = (event: PointerEvent<SVGSVGElement>) => {
     if (drag.current?.id !== event.pointerId) return;
-    suppressClick.current = drag.current.moved;
+    if (drag.current.middle) suppressAux.current = drag.current.moved;
+    else suppressClick.current = drag.current.moved;
     drag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId);
@@ -379,6 +387,19 @@ function SmallGraph({
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
             onPointerCancel={endDrag}
+            onMouseDown={(event) => {
+              // A middle press would start the page's autoscroll on Windows and Linux.
+              if (event.button === 1) event.preventDefault();
+            }}
+            onAuxClickCapture={(event) => {
+              // A middle drag that moved the view does not open the node it began on;
+              // a middle click that did not move still opens it in a new tab.
+              if (suppressAux.current) {
+                event.preventDefault();
+                event.stopPropagation();
+                suppressAux.current = false;
+              }
+            }}
             onLostPointerCapture={() => {
               drag.current = null;
             }}

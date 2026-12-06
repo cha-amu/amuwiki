@@ -55,6 +55,8 @@ type Drag = {
   last: Position;
   node?: string;
   moved: boolean;
+  /** Pressed with the middle button, which moves the view from anywhere, a node included. */
+  middle: boolean;
 };
 type Pinch = { distance: number; x: number; y: number };
 /** The link around a name: an SVG <a>, which JSX types as the HTML one. */
@@ -118,6 +120,7 @@ export function MapGraph({
   const pointers = useRef(new Map<number, Position>());
   const pinch = useRef<Pinch | null>(null);
   const suppressClick = useRef(false);
+  const suppressAux = useRef(false);
   const tap = useRef<{ key?: string; touch: boolean; known: boolean }>({
     touch: false,
     known: true,
@@ -439,11 +442,13 @@ export function MapGraph({
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   };
   const startDrag = (event: PointerEvent<SVGSVGElement>) => {
-    if (event.button !== 0) return;
+    const middle = event.button === 1 && event.pointerType === 'mouse';
+    if (event.button !== 0 && !middle) return;
     const target = event.target as Element;
-    const node =
-      target.closest('[data-node-key]')?.getAttribute('data-node-key') ||
-      undefined;
+    const node = middle
+      ? undefined
+      : target.closest('[data-node-key]')?.getAttribute('data-node-key') ||
+        undefined;
     pointers.current.set(event.pointerId, local(event));
     tap.current = {
       key: node,
@@ -464,12 +469,14 @@ export function MapGraph({
     }
     if (drag.current) return;
     suppressClick.current = false;
+    suppressAux.current = false;
     drag.current = {
       id: event.pointerId,
       start: { x: event.clientX, y: event.clientY },
       last: { x: event.clientX, y: event.clientY },
       node,
       moved: false,
+      middle,
     };
     // Keep an ordinary click on its anchor. Capturing immediately on the SVG
     // would retarget pointerup/click to the canvas and prevent navigation.
@@ -539,7 +546,8 @@ export function MapGraph({
       return;
     }
     if (drag.current?.id !== event.pointerId) return;
-    suppressClick.current = drag.current.moved;
+    if (drag.current.middle) suppressAux.current = drag.current.moved;
+    else suppressClick.current = drag.current.moved;
     // A touch on the empty map lets go of the item that was picked.
     if (!drag.current.moved && !drag.current.node && tap.current.touch)
       setHovered(undefined);
@@ -805,6 +813,19 @@ export function MapGraph({
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
             onPointerCancel={endDrag}
+            onMouseDown={(event) => {
+              // A middle press would start the page's autoscroll on Windows and Linux.
+              if (event.button === 1) event.preventDefault();
+            }}
+            onAuxClickCapture={(event) => {
+              // A middle drag that moved the view does not open the node it began on;
+              // a middle click that did not move still opens it in a new tab.
+              if (suppressAux.current) {
+                event.preventDefault();
+                event.stopPropagation();
+                suppressAux.current = false;
+              }
+            }}
             onLostPointerCapture={(event) => {
               pointers.current.delete(event.pointerId);
               if (pointers.current.size < 2) pinch.current = null;
