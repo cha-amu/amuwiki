@@ -78,6 +78,27 @@ export function resourceKeysFromMessage(
   return new Set(data.keys);
 }
 
+/** Whether the blog page reports Space held over the map frame; undefined for any other message. */
+export function spaceFromMessage(
+  event: { source: unknown; origin: string; data: unknown },
+  parent: unknown,
+  targetOrigin: string | undefined,
+): boolean | undefined {
+  if (
+    !parent ||
+    !targetOrigin ||
+    event.source !== parent ||
+    event.origin !== targetOrigin ||
+    !event.data ||
+    typeof event.data !== 'object'
+  )
+    return undefined;
+  const data = event.data as { type?: unknown; down?: unknown };
+  if (data.type !== 'amuwiki:space' || typeof data.down !== 'boolean')
+    return undefined;
+  return data.down;
+}
+
 export type ParentResourcesState =
   | { status: 'waiting' }
   | { status: 'ready'; keys: ReadonlySet<string> };

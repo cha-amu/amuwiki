@@ -40,6 +40,7 @@ import { documentUrl, rebaseBlogUrl } from '../domain/navigation';
 import { safeUrl } from '../domain/wiki';
 import { Finder } from './Finder';
 import { Icon } from './Icons';
+import { useSpacePan } from '../hooks/useSpacePan';
 
 type Props = {
   graph: WikiGraph;
@@ -57,6 +58,8 @@ type Drag = {
   moved: boolean;
   /** Pressed with the middle button, which moves the view from anywhere, a node included. */
   middle: boolean;
+  /** Begun with Space held: the view moves from anywhere and the press opens nothing. */
+  space: boolean;
 };
 type Pinch = { distance: number; x: number; y: number };
 /** The link around a name: an SVG <a>, which JSX types as the HTML one. */
@@ -97,6 +100,7 @@ export function MapGraph({
 }: Props) {
   const messages = graphMessages[lang];
   const frame = compact ? SMALL_FRAME : FRAME;
+  const hand = useSpacePan(embed);
   const container = useRef<HTMLDivElement>(null);
   const svg = useRef<SVGSVGElement>(null);
   const helpId = useId();
@@ -444,11 +448,14 @@ export function MapGraph({
   const startDrag = (event: PointerEvent<SVGSVGElement>) => {
     const middle = event.button === 1 && event.pointerType === 'mouse';
     if (event.button !== 0 && !middle) return;
+    const space =
+      !middle && hand.heldRef.current && event.pointerType !== 'touch';
     const target = event.target as Element;
-    const node = middle
-      ? undefined
-      : target.closest('[data-node-key]')?.getAttribute('data-node-key') ||
-        undefined;
+    const node =
+      middle || space
+        ? undefined
+        : target.closest('[data-node-key]')?.getAttribute('data-node-key') ||
+          undefined;
     pointers.current.set(event.pointerId, local(event));
     tap.current = {
       key: node,
@@ -477,6 +484,7 @@ export function MapGraph({
       node,
       moved: false,
       middle,
+      space,
     };
     // Keep an ordinary click on its anchor. Capturing immediately on the SVG
     // would retarget pointerup/click to the canvas and prevent navigation.
@@ -547,7 +555,7 @@ export function MapGraph({
     }
     if (drag.current?.id !== event.pointerId) return;
     if (drag.current.middle) suppressAux.current = drag.current.moved;
-    else suppressClick.current = drag.current.moved;
+    else suppressClick.current = drag.current.moved || drag.current.space;
     // A touch on the empty map lets go of the item that was picked.
     if (!drag.current.moved && !drag.current.node && tap.current.touch)
       setHovered(undefined);
@@ -803,13 +811,15 @@ export function MapGraph({
           </p>
           <svg
             ref={svg}
-            className="graph-canvas"
+            className={'graph-canvas' + (hand.held ? ' is-hand' : '')}
             viewBox={'0 0 ' + size.width + ' ' + size.height}
             role="group"
             aria-label={messages.map}
             aria-describedby={helpId}
             tabIndex={0}
             onPointerDown={startDrag}
+            onPointerOver={() => hand.pointer(true)}
+            onPointerLeave={() => hand.pointer(false)}
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
             onPointerCancel={endDrag}

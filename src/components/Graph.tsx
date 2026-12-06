@@ -14,6 +14,7 @@ import {
 import type { Language } from '../domain/i18n';
 import { safeUrl } from '../domain/wiki';
 import { Icon } from './Icons';
+import { useSpacePan } from '../hooks/useSpacePan';
 import { MapGraph } from './MapGraph';
 
 type Props = {
@@ -32,6 +33,8 @@ type Drag = {
   moved: boolean;
   /** Pressed with the middle button, which moves the view from anywhere, a node included. */
   middle: boolean;
+  /** Begun with Space held: the view moves from anywhere and the press opens nothing. */
+  space: boolean;
 };
 const initialCamera: Camera = { x: 0, y: 0, zoom: 1 };
 const isResource = (node: GraphNode) =>
@@ -151,6 +154,7 @@ function SmallGraph({
     () => selectGraph(graph, scope, focus),
     [graph, scope, focus],
   );
+  const hand = useSpacePan(embed);
   const container = useRef<HTMLDivElement>(null);
   const svg = useRef<SVGSVGElement>(null);
   const [size, setSize] = useState({ width: 500, height: 320 });
@@ -257,11 +261,14 @@ function SmallGraph({
   const startDrag = (event: PointerEvent<SVGSVGElement>) => {
     const middle = event.button === 1 && event.pointerType === 'mouse';
     if ((event.button !== 0 && !middle) || drag.current) return;
+    const space =
+      !middle && hand.heldRef.current && event.pointerType !== 'touch';
     const target = event.target as Element;
-    const node = middle
-      ? undefined
-      : target.closest('[data-node-key]')?.getAttribute('data-node-key') ||
-        undefined;
+    const node =
+      middle || space
+        ? undefined
+        : target.closest('[data-node-key]')?.getAttribute('data-node-key') ||
+          undefined;
     suppressClick.current = false;
     suppressAux.current = false;
     drag.current = {
@@ -271,6 +278,7 @@ function SmallGraph({
       node,
       moved: false,
       middle,
+      space,
     };
     // Keep an ordinary click on its anchor. Capturing immediately on the SVG
     // would retarget pointerup/click to the canvas and prevent navigation.
@@ -314,7 +322,7 @@ function SmallGraph({
   const endDrag = (event: PointerEvent<SVGSVGElement>) => {
     if (drag.current?.id !== event.pointerId) return;
     if (drag.current.middle) suppressAux.current = drag.current.moved;
-    else suppressClick.current = drag.current.moved;
+    else suppressClick.current = drag.current.moved || drag.current.space;
     drag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId);
@@ -377,13 +385,15 @@ function SmallGraph({
           </p>
           <svg
             ref={svg}
-            className="graph-canvas"
+            className={'graph-canvas' + (hand.held ? ' is-hand' : '')}
             viewBox={`0 0 ${size.width} ${size.height}`}
             role="group"
             aria-label={messages.map}
             aria-describedby={helpId}
             tabIndex={0}
             onPointerDown={startDrag}
+            onPointerOver={() => hand.pointer(true)}
+            onPointerLeave={() => hand.pointer(false)}
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
             onPointerCancel={endDrag}

@@ -149,6 +149,16 @@ svg {
 .graph-canvas:active {
   cursor: grabbing;
 }
+/* With Space held a drag moves the view from anywhere, like the hand of design
+   tools, so nothing in the map shows a pointing hand. */
+svg.graph-canvas.is-hand,
+svg.graph-canvas.is-hand * {
+  cursor: grab;
+}
+svg.graph-canvas.is-hand:active,
+svg.graph-canvas.is-hand:active * {
+  cursor: grabbing;
+}
 .graph-canvas:focus-visible {
   outline-offset: -3px;
 }
